@@ -73,9 +73,6 @@ P mau(Z size){P p;
 P mrea(P p,Z size){if(!(p=GC_REALLOC(p,size)))abort();R p;}
 S sdup(S s){S p=GC_strdup(s);
   if(!p)abort();R p;}
-V fatal(S s){fprintf(stderr,"|%s error\n",s);
-  if(Iin)longjmp(Icp,1);
-  exit(1);}
 typedef struct _Lst Lst;
 struct _Lst{P value;
   Lst*next;};
@@ -195,9 +192,22 @@ V LpT(Lt*lexer,enum Tkt tag,S text){Tkt*token=ma(SO(Tkt));
   token->tag=tag;
   token->text=text;
   lp(lexer->tokens,token);}
+Lst*guards;
+jmp_buf*guard(){jmp_buf*lb=maa(SO(jmp_buf));
+  lp(guards,lb);R lb;}
+jmp_buf*guarding(){R li(guards,-1);}
+V unguard(){jmp_buf*lb=lP(guards);
+  FR(lb);}
+V fatal(S s){jmp_buf*lb;
+  if((lb=guarding()))longjmp(*lb,1);
+  fprintf(stderr,"|%s error\n",s);
+  if(Iin)longjmp(Icp,1);
+  exit(1);}
 V Lerror(Lt*lexer,S s){fatal(s);}
 V Llnum(Lt*lexer,B is_negative){Bt*buf=Bnew();
   if(is_negative)Bappend(buf,'-');
+  if(Llook(lexer,0)=='.'){Bappend(buf,Leat(lexer));
+    if(!(isdigit(Llook(lexer,0))))Lerror(lexer,"trailing-dot");}
   do{Bappend(buf,Leat(lexer));}WH(isdigit(Llook(lexer,0)));
   if(Llook(lexer,0)=='.'){Bappend(buf,Leat(lexer));
     if(!(isdigit(Llook(lexer,0))))Lerror(lexer,"trailing-dot");
@@ -210,7 +220,7 @@ V Llex(Lt*lexer,S s){lexer->source=s;
   WH(lexer->pos<lexer->len){C c=Llook(lexer,0);
     if(c=='/'&&le(lexer->tokens))BR;
     if(isspace(c)){Leat(lexer);
-      if(Llook(lexer,0)=='/')BR;}elif(isdigit(c)){Llnum(lexer,F);}elif(isalpha(c)){Bt*buf=Bnew();
+      if(Llook(lexer,0)=='/')BR;}elif(isdigit(c)||c=='.'){Llnum(lexer,F);}elif(isalpha(c)){Bt*buf=Bnew();
       do{Bappend(buf,Leat(lexer));}WH(isalpha(Llook(lexer,0)));
       if(buf->used==1&&Llook(lexer,0)=='.'){Bappend(buf,Leat(lexer));
         LpT(lexer,T_PUNCT,Bread(buf));}else LpT(lexer,T_NAME,Bread(buf));}elif(c=='('||c==')'){Leat(lexer);
@@ -442,14 +452,14 @@ Vt*Vnn(D number){if(isnan(number))R _NAN;
   Vt*val=Vnew(NUM);
   val->val.number=number;R val;}
 Vt*Vnc(UC _char){R CHARS[_char];}
-B Vequals(Vt*x,Vt*y){if(xt!=yt)R F;
+B Veq(Vt*x,Vt*y){if(xt!=yt)R F;
   SW(xt){CS ARRAY:{Lst*tx=xa;
     Lst*ty=ya;
     if(le(tx)&&le(ty))BR;
     if(le(tx)&&!le(ty))R F;
     if(!le(tx)&&le(ty))R F;
     WH(tx){if(!ty)R F;
-      if(!Vequals(tx->value,ty->value))R F;
+      if(!Veq(tx->value,ty->value))R F;
       tx=tx->next;
       ty=ty->next;}
     if(ty)R F;}
@@ -871,8 +881,8 @@ Vt*vidivide(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM&&yt==NUM){D ny=yn;
 Vt*venlist(St*st,vt*self,Vt*x);
 Vt*vpred(St*st,vt*self,Vt*x);
 Vt*vrange(St*st,vt*self,Vt*x,Vt*y);
-Vt*venum(St*st,vt*self,Vt*x){if(Vequals(x,NUMS[1]))R venlist(st,N,NUMS[0]);
-  elif(Vequals(x,NUMS[0]))R st->unit;R vrange(st,self,NUMS[0],vpred(st,self,x));}
+Vt*venum(St*st,vt*self,Vt*x){if(Veq(x,NUMS[1]))R venlist(st,N,NUMS[0]);
+  elif(Veq(x,NUMS[0]))R st->unit;R vrange(st,self,NUMS[0],vpred(st,self,x));}
 Vt*vmod(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM&&yt==NUM){D ny=yn;
     if(ny==0)R _NAN;R Vnn(fmod(xn,ny));}
   R _NAN;}
@@ -940,7 +950,7 @@ Vt*vbase(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM&&yt==NUM){Z v=fabs(yn);
   R st->udf;}
 SZ indexOf(Lst*l,Vt*x){if(le(l))R -1;
   Z i=0;
-  WH(l){if(Vequals(l->value,x))R i;
+  WH(l){if(Veq(l->value,x))R i;
     l=l->next;
     i++;}
   R -1;}
@@ -991,7 +1001,7 @@ Vt*vbuckets(St*st,vt*self,Vt*x,Vt*y){if(xt!=ARRAY)x=venlist(st,N,x);
   WH(t){t->value=Vna(t->value);
     t=t->next;}
   R Vna(r);}
-Vt*vequals(St*st,vt*self,Vt*x,Vt*y){R Vequals(x,y)?NUMS[1]:NUMS[0];}
+Vt*vequals(St*st,vt*self,Vt*x,Vt*y){R Veq(x,y)?NUMS[1]:NUMS[0];}
 Vt*vpermute(St*st,vt*self,Vt*x){if(xt!=ARRAY||le(xa)||!xa->next)R x;
   Lst* permutation=lc(xa);
   Z length=ll(permutation);
@@ -1033,7 +1043,7 @@ Vt*voccurences(St*st,vt*self,Vt*x){if(xt!=ARRAY)x=venlist(st,N,x);
     Vt*it=t->value;
     Lst*tt=table;
     if(!le(tt))WH(tt){Lst*p=tt->value;
-        if(Vequals(p->value,it)){Z*n=p->next->value;
+        if(Veq(p->value,it)){Z*n=p->next->value;
          *n=(*n)+1;
           lp(r,Vnn(*n));
           f=T;BR;}
@@ -1062,7 +1072,7 @@ Vt*vmask(St*st,vt*self,Vt*x,Vt*y){if(xt!=ARRAY)x=venlist(st,N,x);
   Z n=0;
   Z k=ll(xa);
   for(Z i=0;i<k;i++){Vt*s=vtake(st,N,l,vdrop(st,N,Vnn(i),x));
-    if(Vequals(s,y)){n++;
+    if(Veq(s,y)){n++;
       for(Z j=0;j<l->val.number;j++,i++)lp(r,Vnn(n));
       i--;}else lp(r,NUMS[0]);}
   R Vna(r);}
@@ -1076,7 +1086,7 @@ Vt*vclassify(St*st,vt*self,Vt*x){if(xt!=ARRAY)x=venlist(st,N,x);
     Vt*it=t->value;
     Lst*tt=table;
     if(!le(tt))WH(tt){Lst*p=tt->value;
-        if(Vequals(p->value,it)){Z*n=p->next->value;
+        if(Veq(p->value,it)){Z*n=p->next->value;
           lp(r,Vnn(*n));
           f=T;BR;}
         tt=tt->next;}
@@ -1120,7 +1130,7 @@ Vt*vunbase(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM){Z b=fabs(xn);
     R Vnn(n);}
   R st->udf;}
 Vt*vnot(St*st,vt*self,Vt*x){R VTp(x)?NUMS[0]:NUMS[1];}
-Vt*vnot_equals(St*st,vt*self,Vt*x,Vt*y){R !Vequals(x,y)?NUMS[1]:NUMS[0];}
+Vt*vnot_equals(St*st,vt*self,Vt*x,Vt*y){R !Veq(x,y)?NUMS[1]:NUMS[0];}
 Vt*vpred(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(xn-1);
   elif(xt==CHAR)R Vnc(x->val._char-1);R _NAN;}
 Vt*vless(St*st,vt*self,Vt*x,Vt*y){if((xt==NUM||xt==CHAR)&&(yt==NUM||yt==CHAR)){if(Vnum(x)<Vnum(y))R NUMS[1];R NUMS[0];}
@@ -1160,7 +1170,7 @@ Vt*vnudge_left(St*st,vt*self,Vt*x,Vt*y){if(xt!=ARRAY)R venlist(st,N,y);
   WH(t){lp(r,t->value);
     t=t->next;}
   lp(r,y);R Vna(r);}
-Vt*vlesseq(St*st,vt*self,Vt*x,Vt*y){if(Vequals(x,y))R NUMS[1];
+Vt*vlesseq(St*st,vt*self,Vt*x,Vt*y){if(Veq(x,y))R NUMS[1];
   if((xt==NUM||xt==CHAR)&&(yt==NUM||yt==CHAR)){if(Vnum(x)<Vnum(y))R NUMS[1];R NUMS[0];}
   R _NAN;}
 Vt*vsucc(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(xn+1);
@@ -1168,7 +1178,7 @@ Vt*vsucc(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(xn+1);
 Vt*vceil(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(ceil(xn));R _NAN;}
 Vt*vgreater(St*st,vt*self,Vt*x,Vt*y){if((xt==NUM||xt==CHAR)&&(yt==NUM||yt==CHAR)){if(Vnum(x)>Vnum(y))R NUMS[1];R NUMS[0];}
   R _NAN;}
-Vt*vgreatereq(St*st,vt*self,Vt*x,Vt*y){if(Vequals(x,y))R NUMS[1];
+Vt*vgreatereq(St*st,vt*self,Vt*x,Vt*y){if(Veq(x,y))R NUMS[1];
   if((xt==NUM||xt==CHAR)&&(yt==NUM||yt==CHAR)){if(Vnum(x)>Vnum(y))R NUMS[1];R NUMS[0];}
   R _NAN;}
 Vt*vgradeup(St*st,vt*self,Vt*x){R _grade(x,F);}
@@ -1248,7 +1258,7 @@ Vt*vnub(St*st,vt*self,Vt*x){if(xt!=ARRAY||le(xa))R x;
   Lst*t=xa;
   WH(t){B u=T;
     Lst*t2=r;
-    if(!le(t2))WH(t2){if(Vequals(t->value,t2->value)){u=F;BR;}
+    if(!le(t2))WH(t2){if(Veq(t->value,t2->value)){u=F;BR;}
         t2=t2->next;}
     if(u)lp(r,t->value);
     lp(n,u?NUMS[1]:NUMS[0]);
@@ -1278,7 +1288,7 @@ Vt*vunique(St*st,vt*self,Vt*x){if(xt!=ARRAY||le(xa))R x;
   Lst*t=xa;
   WH(t){B u=T;
     Lst*t2=r;
-    if(!le(t2))WH(t2){if(Vequals(t->value,t2->value)){u=F;BR;}
+    if(!le(t2))WH(t2){if(Veq(t->value,t2->value)){u=F;BR;}
         t2=t2->next;}
     if(u)lp(r,t->value);
     t=t->next;}
@@ -1288,7 +1298,7 @@ Vt*vfind(St*st,vt*self,Vt*x,Vt*y){if(yt!=ARRAY)y=venlist(st,self,y);
   Z i=0;
   Lst*r=ln();
   Lst*t=ya;
-  WH(t){if(Vequals(t->value,x))lp(r,Vnn(i));
+  WH(t){if(Veq(t->value,x))lp(r,Vnn(i));
     t=t->next;
     i++;}
   R Vna(r);}
@@ -1322,13 +1332,6 @@ Vt*vrotate(St*st,vt*self,Vt*x,Vt*y){if(xt!=ARRAY||le(xa)||!xa->next)R x;
       lp(r,v);}else{v=lP(r);
       r=lI(&r,0,v);}}
   R Vna(r);}
-Z depthOf(Vt*x,Z d){if(xt==ARRAY){Lst*t=xa;
-    if(le(t))R 0;
-    WH(t){Z d2=depthOf(t->value,d+1);
-      if(d2>d)d=d2;
-      t=t->next;}
-    R d;}
-  R 0;}
 Vt*vwindows(St*st,vt*self,Vt*x,Vt*y){if(yt!=ARRAY)y=venlist(st,N,y);
   elif(le(ya))R y;
   Z k=fabs(xn);
@@ -1337,12 +1340,18 @@ Vt*vwindows(St*st,vt*self,Vt*x,Vt*y){if(yt!=ARRAY)y=venlist(st,N,y);
   for(Z i=0;i<l;i++){if(i+k>l)BR;
     lp(r,vtake(st,N,Vnn(k),vdrop(st,N,Vnn(i),y)));}
   R Vna(r);}
+Z depthOf(Vt*x,Z d){if(xt==ARRAY){Lst*t=xa;
+    if(le(t))R 0;
+    WH(t){Z d2=depthOf(t->value,d+1);
+      if(d2>d)d=d2;
+      t=t->next;}
+    R d;}
+  R 0;}
 Vt*vdepth(St*st,vt*self,Vt*x){R Vnn(depthOf(x,1));}
 Vt*vround(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(round(xn));R _NAN;}
 Vt*vabs(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(fabs(xn));R _NAN;}
 Vt*vtail(St*st,vt*self,Vt*x);
-Vt*vat(St*st,vt*self,Vt*x,Vt*y){if(yt==ARRAY)R vat(st,self,vat(st,self,x,vfirst(st,N,y)),vtail(st,N,y));
-  elif(yt!=NUM)R st->udf;
+Vt*vat(St*st,vt*self,Vt*x,Vt*y){if(yt!=NUM)R st->udf;
   if(xt!=ARRAY){if(yn>-1&&yn<1)R x;
     else R st->udf;}
   if(le(xa))R st->nil;
@@ -1351,7 +1360,7 @@ Vt*vat(St*st,vt*self,Vt*x,Vt*y){if(yt==ARRAY)R vat(st,self,vat(st,self,x,vfirst(
 Vt*vmember(St*st,vt*self,Vt*x,Vt*y){if(xt!=ARRAY)x=venlist(st,self,x);
   elif(le(xa))R NUMS[0];
   Lst*t=xa;
-  WH(t){if(Vequals(t->value,y))R NUMS[1];
+  WH(t){if(Veq(t->value,y))R NUMS[1];
     t=t->next;}
   R NUMS[0];}
 Vt*vshuffle(St*st,vt*self,Vt*x){if(xt!=ARRAY)x=venlist(st,self,x);
@@ -1553,8 +1562,8 @@ U64 fibonacci(U64 n){U64 a=0;
     b+=t;}
   R b;}
 Vt*vfibonacci(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(fibonacci((U64)fabs(xn)));R _NAN;}
-Vt*viota(St*st,vt*self,Vt*x){if(Vequals(x,NUMS[1]))R venlist(st,N,NUMS[1]);
-  elif(Vequals(x,NUMS[0]))R st->unit;R vrange(st,self,NUMS[1],x);}
+Vt*viota(St*st,vt*self,Vt*x){if(Veq(x,NUMS[1]))R venlist(st,N,NUMS[1]);
+  elif(Veq(x,NUMS[0]))R st->unit;R vrange(st,self,NUMS[1],x);}
 Vt*vrange(St*st,vt*self,Vt*x,Vt*y){if((xt==NUM||xt==CHAR)&&(yt==NUM||yt==CHAR)){if(xt==NUM&&is_bad_num(xn))R st->udf;
     if(yt==NUM&&is_bad_num(yn))R st->udf;
     SZ s=Vnum(x);
@@ -1692,7 +1701,7 @@ static I _do_popen2(files_chain_t*link,const S command){I child_in[2];
       if(fd_in!=0)close(fd_in);
       I fd_out=fileno(p->files.out);
       if(fd_out!=1)close(fd_out);}
-    execl("/bin/sh","sh","-c",command,(S )N);
+    execl("/bin/sh","sh","-c",command,(S)N);
     _Exit(127);}
   close(child_in[0]);
   close(child_out[1]);
@@ -1764,6 +1773,27 @@ Lst*prime_factors(D n){Lst*factors=ln();
 Vt*vfactors(St*st,vt*self,Vt*x){if(xt==NUM&&!is_bad_num(xn))R Vna(prime_factors(xn));R st->udf;}
 Vt*vcombine(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM&&yt==NUM&&!is_bad_num(xn)&&!is_bad_num(yn)){Vt*n=venpair(st,N,x,y);R vunbase(st,N,NUMS[10],n);}
   R _NAN;}
+Vt*Srun(St*st,S program);
+Vt*veval(St*st,vt*self,Vt*x){S s=Vshow(x);
+  jmp_buf*lb=guard();
+  if(setjmp(*lb)){unguard();
+    FR(s);R st->udf;}
+  Vt*v=Srun(st,s);
+  FR(s);
+  unguard();R v;}
+Vt*vimport(St*st,vt*self,Vt*x){S path=Vshow(x);
+  FILE*fd=fopen(path,"rb");
+  if(!fd){FR(path);R st->udf;}
+  fseek(fd,0,SEEK_END);
+  Z size=ftell(fd);
+  fseek(fd,0,SEEK_SET);
+  UC*buf=ma(size+1);
+  if(!buf)R st->udf;
+  size=fread(buf,SO(unsigned char),size,fd);
+  fclose(fd);
+  FR(path);
+  Vt*v=Srun(st,(S)buf);
+  FR(buf);R v;}
 Vt*vudf1(St*st,vt*self,Vt*x){R st->udf;}
 Vt*vudf2(St*st,vt*self,Vt*x,Vt*y){R st->udf;}
 #define X UINT_MAX
@@ -1773,7 +1803,7 @@ Vt*vudf2(St*st,vt*self,Vt*x,Vt*y){R st->udf;}
  {__symb ".",{__rm,__rl,__rr},N,F,F,v##__m,v##__d}
 #define DEFVERBC(__symb,__rm,__rl,__rr,__m,__d)\
  {__symb ":",{__rm,__rl,__rr},N,F,F,v##__m,v##__d}
-vt VERBS[]={DEFVERB(":",0,0,0,const,bind),DEFVERBC(":",0,0,0,udf1,obverse),DEFVERB("+",0,X,X,flip,plus),DEFVERBD("+",X,X,X,fibonacci,gcd),DEFVERBC("+",X,X,X,sin,combine),DEFVERB("-",X,X,X,negate,minus),DEFVERBD("-",X,X,X,atan,atan2),DEFVERB("*",0,X,X,first,times),DEFVERBD("*",X,X,X,factorial,lcm),DEFVERBC("*",X,X,0,double,replicate),DEFVERB("%",X,X,X,reciprocal,divide),DEFVERBD("%",X,X,X,sqrt,root),DEFVERBC("%",X,X,X,halve,idivide),DEFVERB("!",X,X,X,enum,mod),DEFVERBD("!",X,X,X,iota,range),DEFVERBC("!",0,X,0,odometer,chunks),DEFVERB("^",X,X,X,exp,power),DEFVERBD("^",X,X,X,nlog,log),DEFVERB("=",0,X,X,permute,equals),DEFVERBD("=",0,0,0,occurences,mask),DEFVERBC("=",0,0,0,classify,equals),DEFVERB("~",X,X,X,not,not_equals),DEFVERBD("~",X,0,0,sign,insert),DEFVERBC("~",0,0,0,not,not_equals),DEFVERB("<",X,X,X,pred,less),DEFVERBD("<",X,X,X,floor,lesseq),DEFVERBC("<",0,0,X,gradedown,nudge_left),DEFVERB(">",X,X,X,succ,greater),DEFVERBD(">",X,X,X,ceil,greatereq),DEFVERBC(">",0,0,X,gradeup,nudge_right),DEFVERB(",",0,0,0,enlist,join),DEFVERBD(",",X,0,0,enlist,enpair),DEFVERB("#",0,X,0,count,take),DEFVERBD("#",0,0,0,where,copy),DEFVERBC("#",0,0,0,group,buckets),DEFVERB("_",0,X,0,nub,drop),DEFVERBD("_",0,X,0,unbits,unbase),DEFVERBC("_",X,X,X,bits,base),DEFVERB("?",0,0,0,unique,find),DEFVERB("&",0,X,X,flatten,minand),DEFVERB("|",0,X,X,reverse,maxor),DEFVERBD("|",X,0,0,round,rotate),DEFVERBC("|",0,X,0,depth,windows),DEFVERB("@",X,0,1,abs,at),DEFVERBD("@",0,0,0,shuffle,member),DEFVERB("{",0,0,0,head,bin),DEFVERBD("{",0,0,0,tail,cut),DEFVERBC("{",0,X,X,prefixes,shl),DEFVERB("}",0,X,X,behead,xor),DEFVERBD("}",0,0,0,curtail,band),DEFVERBC("}",0,X,X,suffixes,shr),DEFVERB("[",X,0,0,factors,left),DEFVERBD("[",X,X,X,bnot,bor),DEFVERB("]",0,0,0,same,right),DEFVERBD("`",0,0,0,symbol,apply1),DEFVERBC("`",0,0,0,square,apply2),DEFVERB("$",0,0,0,shape,reshape),DEFVERBD("$",0,0,0,repr,format),DEFVERBD("p",0,0,0,print,udf2),DEFVERBD("P",0,0,0,println,udf2),DEFVERBD("f",0,0,0,selfref1,selfref2),DEFVERBD("F",0,0,0,read,write),DEFVERBD("r",0,X,X,deal,roll),DEFVERBD("t",0,0,0,type,cast),DEFVERBD("E",0,0,0,exit,udf2),DEFVERBD("y",0,0,0,system,system2),};
+vt VERBS[]={DEFVERB(":",0,0,0,const,bind),DEFVERBC(":",0,0,0,udf1,obverse),DEFVERB("+",0,X,X,flip,plus),DEFVERBD("+",X,X,X,fibonacci,gcd),DEFVERBC("+",X,X,X,sin,combine),DEFVERB("-",X,X,X,negate,minus),DEFVERBD("-",X,X,X,atan,atan2),DEFVERB("*",0,X,X,first,times),DEFVERBD("*",X,X,X,factorial,lcm),DEFVERBC("*",X,X,0,double,replicate),DEFVERB("%",X,X,X,reciprocal,divide),DEFVERBD("%",X,X,X,sqrt,root),DEFVERBC("%",X,X,X,halve,idivide),DEFVERB("!",X,X,X,enum,mod),DEFVERBD("!",X,X,X,iota,range),DEFVERBC("!",0,X,0,odometer,chunks),DEFVERB("^",X,X,X,exp,power),DEFVERBD("^",X,X,X,nlog,log),DEFVERB("=",0,X,X,permute,equals),DEFVERBD("=",0,0,0,occurences,mask),DEFVERBC("=",0,0,0,classify,equals),DEFVERB("~",X,X,X,not,not_equals),DEFVERBD("~",X,0,0,sign,insert),DEFVERBC("~",0,0,0,not,not_equals),DEFVERB("<",X,X,X,pred,less),DEFVERBD("<",X,X,X,floor,lesseq),DEFVERBC("<",0,0,X,gradedown,nudge_left),DEFVERB(">",X,X,X,succ,greater),DEFVERBD(">",X,X,X,ceil,greatereq),DEFVERBC(">",0,0,X,gradeup,nudge_right),DEFVERB(",",0,0,0,enlist,join),DEFVERBD(",",X,0,0,enlist,enpair),DEFVERB("#",0,X,0,count,take),DEFVERBD("#",0,0,0,where,copy),DEFVERBC("#",0,0,0,group,buckets),DEFVERB("_",0,X,0,nub,drop),DEFVERBD("_",0,X,0,unbits,unbase),DEFVERBC("_",X,X,X,bits,base),DEFVERB("?",0,0,0,unique,find),DEFVERB("&",0,X,X,flatten,minand),DEFVERB("|",0,X,X,reverse,maxor),DEFVERBD("|",X,0,0,round,rotate),DEFVERBC("|",0,X,0,depth,windows),DEFVERB("@",X,0,X,abs,at),DEFVERBD("@",0,0,0,shuffle,member),DEFVERB("{",0,0,0,head,bin),DEFVERBD("{",0,0,0,tail,cut),DEFVERBC("{",0,X,X,prefixes,shl),DEFVERB("}",0,X,X,behead,xor),DEFVERBD("}",0,0,0,curtail,band),DEFVERBC("}",0,X,X,suffixes,shr),DEFVERB("[",X,0,0,factors,left),DEFVERBD("[",X,X,X,bnot,bor),DEFVERB("]",0,0,0,same,right),DEFVERBD("`",0,0,0,symbol,apply1),DEFVERBC("`",0,0,0,square,apply2),DEFVERB("$",0,0,0,shape,reshape),DEFVERBD("$",0,0,0,repr,format),DEFVERBD("p",0,0,0,print,udf2),DEFVERBD("P",0,0,0,println,udf2),DEFVERBD("f",0,0,0,selfref1,selfref2),DEFVERBD("F",0,0,0,read,write),DEFVERBD("r",0,X,X,deal,roll),DEFVERBD("t",0,0,0,type,cast),DEFVERBD("E",0,0,0,exit,udf2),DEFVERBD("y",0,0,0,system,system2),DEFVERBD("e",0,0,0,eval,udf2),DEFVERBD("i",0,0,0,import,udf2)};
 Vt*_advfold_m(St*st,vt*self,Vt*x){if(xt!=ARRAY||le(xa))R x;
   Vt*_v=self->bonds->value;
   if(_v->tag!=VERB)R st->udf;
@@ -1839,7 +1869,7 @@ Vt*_advconverge_m(St*st,vt*self,Vt*x){Vt*_v=self->bonds->value;
   Vt*t;
   LOOP{t=x;
     x=eR(st,v,x,0,v->rank[0]);
-    if(Vequals(x,t))BR;}
+    if(Veq(x,t))BR;}
   R x;}
 vt*cnjbond(St*st,Vt*x,Vt*y);
 Vt*_advconverge_d(St*st,vt*self,Vt*x,Vt*y){Vt*_v=self->bonds->value;
@@ -1856,7 +1886,7 @@ Vt*_advconverges_m(St*st,vt*self,Vt*x){Vt*_v=self->bonds->value;
   lp(r,x);
   LOOP{t=x;
     x=eR(st,v,x,0,v->rank[0]);
-    if(Vequals(x,t))BR;
+    if(Veq(x,t))BR;
     lp(r,x);}
   R Vna(r);}
 Vt*_advconverges_d(St*st,vt*self,Vt*x,Vt*y){Vt*_v=self->bonds->value;
@@ -1945,6 +1975,24 @@ Vt*_advinverse_d(St*st,vt*self,Vt*x,Vt*y){Vt*_v=self->bonds->value;
   if(!iv)R st->udf;
   Vt*a=eR(st,iv,x,0,iv->rank[0]);
   Vt*b=eR(st,iv,y,0,iv->rank[0]);R apD(st,_v,a,b);}
+Vt*_advlaminate_m(St*st,vt*self,Vt*x){Vt*_v=self->bonds->value;
+  if(_v->tag!=VERB)R st->udf;
+  if(xt!=ARRAY)x=venlist(st,N,x);
+  elif(le(xa))R st->udf;
+  Vt*r=xa->value;
+  Lst*t=xa;
+  WH(t){r=apD(st,_v,r,t->value);
+    t=t->next;}
+  R r;}
+Vt*_advlaminate_d(St*st,vt*self,Vt*x,Vt*y){Vt*_v=self->bonds->value;
+  if(_v->tag!=VERB)R st->udf;
+  if(yt!=ARRAY)y=venlist(st,N,y);
+  elif(le(ya))R st->udf;
+  Vt*r=x;
+  Lst*t=ya;
+  WH(t){r=apD(st,_v,r,t->value);
+    t=t->next;}
+  R r;}
 #define ADVERB(__name,__symb)\
   vt*adv##__name(St*st,Vt*v){\
     vt*nv=vnew();\
@@ -1970,7 +2018,8 @@ ADVERB(amend,"`");
 ADVERB(filter,"&.");
 ADVERB(span,"/:");
 ADVERB(inverse,"-:");
-advt ADVERBS[]={{"/",advfold,N},  {"/.",advconverge,N},{"\\",advscan,N}, {"\\.",advconverges,N},{"\"",adveach,N}, {"\".",adveachprior,N},{";.",advreflex,N},{"`",advamend,N},{"&.",advfilter,N},{"/:",advspan,N},{"-:",advinverse,N}};
+ADVERB(laminate,"@:");
+advt ADVERBS[]={{"/",advfold,N},  {"/.",advconverge,N},{"\\",advscan,N}, {"\\.",advconverges,N},{"\"",adveach,N}, {"\".",adveachprior,N},{";.",advreflex,N},{"`",advamend,N},{"&.",advfilter,N},{"/:",advspan,N},{"-:",advinverse,N},{"@:",advlaminate,N}};
 Vt*_cnjbond_m(St*st,vt*self,Vt*x){Vt*v1=self->bonds->value;
   Vt*v2=self->bonds->next->value;
   if(v1->tag==VERB&&v2->tag==VERB)R apM(st,v1,apM(st,v2,x));
@@ -2315,18 +2364,31 @@ cS VHELP =\
 "^  dyadic  power         raise number to a power" "\n"\
 "=  monadic permute       generate permutations of x" "\n"\
 "=  dyadic  equals        test whether x and y are equal" "\n"\
+"=. monadic occurences    count occurences of elts, =.'Hello World!' is 0 0 0 1 0 0 0 1 0 2 0 0" "\n"\
+"=. dyadic  mask          mask one array in another, 'abxyzabayxxyabxyk'=.'xy' is 0 0 1 1 0 0 0 0 0 0 2 2 0 0 3 3 0" "\n"\
+"=: monadic classify      assign unique index to each unique elt, =:'Hello World!' is 0 1 2 2 3 4 5 3 6 2 7 8" "\n"\
 "=: dyadic  match         same as = equals, but rank 0, so compares x and y as whole" "\n"\
 "~  monadic not           logical not, nil udf () 0 4t.0 are not truthy, everything else is truthy" "\n"\
 "~  dyadic  notequals     test whether x and y are not equal" "\n"\
 "~: dyadic  notmatch      rank 0 version of ~ notequals" "\n"\
 "<  monadic pred          x - 1" "\n"\
 "<  dyadic  less          test whether x is lesser than y" "\n"\
+"<. monadic floor         round x down" "\n"\
+"<. dyadic  lesseq        test whether x is equal or lesser than y" "\n"\
+"<: monadic gradedown     indices of array sorted descending" "\n"\
 ">  monadic succ          x + 1" "\n"\
 ">  dyadic  greater       test whether x is greater than y" "\n"\
+">. monadic ceil          round x up" "\n"\
+">. dyadic  greatereq     test whether x is equal or greater than y" "\n"\
+">: monadic gradeup       indices of array sorted ascending" "\n"\
 ",  monadic enlist        put x into 1-elt array" "\n"\
 ",  dyadic  join          concat x and y" "\n"\
 "#  monadic count         yield count of elts of x" "\n"\
 "#  dyadic  take          take x first elts of y (or last if x < 0)" "\n"\
+"#. monadic where         #.0 0 1 0 1 0 is 2 4" "\n"\
+"#. dyadic  copy          repeat each elt of x by corresponding number in y, 5 2 3 3#.0 2 2 1 is 2 2 3 3 3" "\n"\
+"#: monadic group         #:'mississippi' is (,0),:1 4 7 10,:2 3 5 6,:8 9" "\n"\
+"#: dyadic  buckets       group elts of y into buckets according to x, e.g. 0 -1 -1 2 0#:a b c d e is (a,.e),:(),:(,d)" "\n"\
 "_  monadic nub           mark all unique elts of x, e.g. _'abracadabra' yields 1 1 1 0 1 0 1 0 0 0 0" "\n"\
 "_  dyadic  drop          remove first x elts of y (or last if x < 0)" "\n"\
 "_. monadic unbits        _.1 0 1 is 5" "\n"\
@@ -2337,6 +2399,7 @@ cS VHELP =\
 "&  dyadic  minand        get min of two numbers (logical and for 0/1s)" "\n"\
 "|  monadic reverse       reverse an array" "\n"\
 "|  dyadic  maxor         get max of two numbers (for 0/1s is same as logical or)" "\n"\
+"|. monadic round         round x" "\n"\
 "@  monadic abs           |x|" "\n"\
 "@  dyadic  at            pick elts from x by indices from y" "\n"\
 "{  monadic head          all elts of x except last, same as -1_" "\n"\
@@ -2356,6 +2419,9 @@ cS V2HELP =\
 "t. monadic type          type of x, array=0, verb=1, symbol=2, number=3, char=4, nil=5, udf=6" "\n"\
 "r. monadic deal          yield random elt of x" "\n"\
 "r. dyadic  roll          roll xdy (note: y is 0-based, so >xr.y for 1-based)" "\n"\
+"i. monadic import        load and eval source file" "\n"\
+"y. monadic system        exec system command (yields output)" "\n"\
+"y. dyadic  system2       exec system command with input" "\n"\
 "";
 cS AHELP =\
 "f\"       each          >\"1 2 3 yields 2 3 4" "\n"\
@@ -2434,6 +2500,7 @@ cS HELP = "\\0\thelp on syntax\n"\
 "\\-:\thelp on inverses\n";
 I main(I argc,S*argv){GC_INIT();
   GC_enable_incremental();
+  guards=ln();
   Iin=isatty(0);
   HASH_SEED=time(N);
   srand(HASH_SEED);
