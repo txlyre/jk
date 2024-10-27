@@ -1163,14 +1163,14 @@ Vt*_grade(Vt*x,B down){if(xt!=ARRAY||le(xa)||!xa->next)R x;
     t=t->next;}
   R Vna(ps);}
 Vt*vgradedown(St*st,vt*self,Vt*x){R _grade(x,T);}
-Vt*vnudge_left(St*st,vt*self,Vt*x,Vt*y){if(xt!=ARRAY)R venlist(st,N,y);
-  elif(le(xa))R x;
-  elif(!xa->next)R venlist(st,N,y);
+Vt*vnudge_left(St*st,vt*self,Vt*x,Vt*y){if(yt!=ARRAY)R venlist(st,N,x);
+  elif(le(ya))R y;
+  elif(!ya->next)R venlist(st,N,x);
   Lst*r=ln();
-  Lst*t=xa->next;
+  Lst*t=ya->next;
   WH(t){lp(r,t->value);
     t=t->next;}
-  lp(r,y);R Vna(r);}
+  lp(r,x);R Vna(r);}
 Vt*vlesseq(St*st,vt*self,Vt*x,Vt*y){if(Veq(x,y))R NUMS[1];
   if((xt==NUM||xt==CHAR)&&(yt==NUM||yt==CHAR)){if(Vnum(x)<Vnum(y))R NUMS[1];R NUMS[0];}
   R _NAN;}
@@ -1183,12 +1183,12 @@ Vt*vgreatereq(St*st,vt*self,Vt*x,Vt*y){if(Veq(x,y))R NUMS[1];
   if((xt==NUM||xt==CHAR)&&(yt==NUM||yt==CHAR)){if(Vnum(x)>Vnum(y))R NUMS[1];R NUMS[0];}
   R _NAN;}
 Vt*vgradeup(St*st,vt*self,Vt*x){R _grade(x,F);}
-Vt*vnudge_right(St*st,vt*self,Vt*x,Vt*y){if(xt!=ARRAY)R venlist(st,N,y);
-  elif(le(xa))R x;
-  elif(!xa->next)R venlist(st,N,y);
+Vt*vnudge_right(St*st,vt*self,Vt*x,Vt*y){if(yt!=ARRAY)R venlist(st,N,x);
+  elif(le(ya))R y;
+  elif(!ya->next)R venlist(st,N,x);
   Lst*r=ln();
-  lp(r,y);
-  Lst*t=xa;
+  lp(r,x);
+  Lst*t=ya;
   WH(t->next){lp(r,t->value);
     t=t->next;}
   R Vna(r);}
@@ -1319,12 +1319,12 @@ Vt*vreverse(St*st,vt*self,Vt*x){if(xt!=ARRAY)R x;
   for(SZ i=ll(t)-1;i>=0;i--)lp(r,li(t,i));R Vna(r);}
 Vt*vmaxor(St*st,vt*self,Vt*x,Vt*y){if((xt==NUM||xt==CHAR)&&(yt==NUM||yt==CHAR)){if(Vnum(x)>Vnum(y))R x;R y;}
   R _NAN;}
-Vt*vrotate(St*st,vt*self,Vt*x,Vt*y){if(xt!=ARRAY||le(xa)||!xa->next)R x;
-  if(yt!=NUM)R st->udf;
-  B rev=yn<0;
-  Z k=fabs(yn);
+Vt*vrotate(St*st,vt*self,Vt*x,Vt*y){if(yt!=ARRAY||le(ya)||!ya->next)R x;
+  if(xt!=NUM)R st->udf;
+  B rev=xn<0;
+  Z k=fabs(xn);
   Lst*r=ln();
-  Lst*t=xa;
+  Lst*t=ya;
   WH(t){lp(r,t->value);
     t=t->next;}
   for(Z i=0;i<k;i++){Vt*v;
@@ -1638,10 +1638,13 @@ Vt*vread(St*st,vt*self,Vt*x){if(x==NUMS[0]){Bt*buf=Bnew();
   Lst*r=ln();
   for(Z i=0;i<size;i++)lp(r,Vnc(buf[i]));
   FR(buf);R Vna(r);}
-Vt*vwrite(St*st,vt*self,Vt*x,Vt*y){if(xt!=ARRAY)x=venlist(st,N,x);
-  S path=Vshow(y);
-  FILE*fd=fopen(path,"wb");
-  if(!fd){FR(path);R NNUMS[0];}
+Vt*vwrite(St*st,vt*self,Vt*x,Vt*y){FILE*fd;
+  S path=N;
+  if(xt!=ARRAY)x=venlist(st,N,x);
+  if(y==NUMS[0])fd=stderr;
+  else{path=Vshow(y);
+    fd=fopen(path,"wb");
+    if(!fd){FR(path);R NNUMS[0];}}
   Z k=0;
   Lst*t=xa;
   WH(t){UC c;
@@ -1652,7 +1655,7 @@ Vt*vwrite(St*st,vt*self,Vt*x,Vt*y){if(xt!=ARRAY)x=venlist(st,N,x);
     fputc(c,fd);
     t=t->next;k++;}
   fclose(fd);
-  FR(path);R Vnn(k);}
+  if(path)FR(path);R Vnn(k);}
 Vt*vsystem(St*st,vt*self,Vt*x){S cmd=Vshow(x);
   FILE*pd;
   pd=popen(cmd,"r");
@@ -1767,6 +1770,31 @@ Vt*vshl(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM&&yt==NUM)R Vnn(((int)xn)<<((int)yn))
 Vt*vshr(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM&&yt==NUM)R Vnn(((int)xn)>>((int)yn));R _NAN;}
 Vt*vxor(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM&&yt==NUM)R Vnn(((int)xn)^((int)yn));R _NAN;}
 Vt*vband(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM&&yt==NUM)R Vnn(((int)xn)&((int)yn));R _NAN;}
+Lst*find_primes(U64 limit){B sieve[limit+1];
+  for(U64 i=0;i<=limit;i++)sieve[i]=F;
+ 
+  if(limit>2)sieve[2]=T;
+  if(limit>3)sieve[3]=T;
+  for(U64 x=1;x*x<=limit;x++)for(U64 y=1;y*y<=limit;y++){U64 n=(4*x*x)+(y*y);
+      if(n<=limit&&(n%12==1||n%12==5))sieve[n]^=T;
+      n=(3*x*x)+(y*y);
+      if(n<=limit&&n%12==7)sieve[n]^=T;
+      n=(3*x*x)-(y*y);
+      if(x>y&&n<=limit&&n%12==11)sieve[n]^=T;}
+  for(U64 r=5;r*r<=limit;r++)if(sieve[r])for(I i=r*r;i<=limit;i+=r*r)sieve[i]=F;
+  Lst*r=ln();
+  for(U64 a=1;a<=limit;a++)if(sieve[a])lp(r,Vnn(a));R r;}
+ 
+Vt*vprimes(St*st,vt*self,Vt*x){if(xt==NUM&&!spnp(xn))R Vna(find_primes(fabs(xn)+1));R st->udf;}
+Vt*vparts(St*st,vt*self,Vt*x,Vt*y){if(xt!=NUM)R st->udf;
+  if(yt!=ARRAY)y=venlist(st,N,y);
+  elif(le(ya))R y;
+  Lst*r=ln();
+  Z l=ll(ya);
+  Z k=fabs(xn);
+  WH(yt==ARRAY&&!le(ya)){lp(r,vtake(st,N,Vnn(k),y));
+    y=vdrop(st,N,Vnn(k),y);}
+  R Vna(r);}
 Vt*vbor(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM&&yt==NUM)R Vnn(((int)xn)|((int)yn));R _NAN;}
 Vt*vbnot(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(~(int)xn);R _NAN;}
 Lst*prime_factors(D n){Lst*factors=ln();
@@ -1807,7 +1835,7 @@ Vt*vudf2(St*st,vt*self,Vt*x,Vt*y){R st->udf;}
  {__symb ".",{__rm,__rl,__rr},N,F,F,v##__m,v##__d}
 #define DEFVERBC(__symb,__rm,__rl,__rr,__m,__d)\
  {__symb ":",{__rm,__rl,__rr},N,F,F,v##__m,v##__d}
-vt VERBS[]={DEFVERB(":",0,0,0,const,bind),DEFVERBC(":",0,0,0,udf1,obverse),DEFVERB("+",0,X,X,flip,plus),DEFVERBD("+",X,X,X,fibonacci,gcd),DEFVERBC("+",X,X,X,sin,combine),DEFVERB("-",X,X,X,negate,minus),DEFVERBD("-",X,X,X,atan,atan2),DEFVERB("*",0,X,X,first,times),DEFVERBD("*",X,X,X,factorial,lcm),DEFVERBC("*",X,X,0,double,replicate),DEFVERB("%",X,X,X,reciprocal,divide),DEFVERBD("%",X,X,X,sqrt,root),DEFVERBC("%",X,X,X,halve,idivide),DEFVERB("!",X,X,X,enum,mod),DEFVERBD("!",X,X,X,iota,range),DEFVERBC("!",0,X,0,odometer,chunks),DEFVERB("^",X,X,X,exp,power),DEFVERBD("^",X,X,X,nlog,log),DEFVERB("=",0,X,X,permute,equals),DEFVERBD("=",0,0,0,occurences,mask),DEFVERBC("=",0,0,0,classify,equals),DEFVERB("~",X,X,X,not,not_equals),DEFVERBD("~",X,0,0,sign,insert),DEFVERBC("~",0,0,0,not,not_equals),DEFVERB("<",X,X,X,pred,less),DEFVERBD("<",X,X,X,floor,lesseq),DEFVERBC("<",0,0,X,gradedown,nudge_left),DEFVERB(">",X,X,X,succ,greater),DEFVERBD(">",X,X,X,ceil,greatereq),DEFVERBC(">",0,0,X,gradeup,nudge_right),DEFVERB(",",0,0,0,enlist,join),DEFVERBD(",",X,0,0,enlist,enpair),DEFVERB("#",0,X,0,count,take),DEFVERBD("#",0,0,0,where,copy),DEFVERBC("#",0,0,0,group,buckets),DEFVERB("_",0,X,0,nub,drop),DEFVERBD("_",0,X,0,unbits,unbase),DEFVERBC("_",X,X,X,bits,base),DEFVERB("?",0,0,0,unique,find),DEFVERB("&",0,X,X,flatten,minand),DEFVERB("|",0,X,X,reverse,maxor),DEFVERBD("|",X,0,0,round,rotate),DEFVERBC("|",0,X,0,depth,windows),DEFVERB("@",X,0,X,abs,at),DEFVERBD("@",0,0,0,shuffle,member),DEFVERB("{",0,0,0,head,bin),DEFVERBD("{",0,0,0,tail,cut),DEFVERBC("{",0,X,X,prefixes,shl),DEFVERB("}",0,X,X,behead,xor),DEFVERBD("}",0,0,0,curtail,band),DEFVERBC("}",0,X,X,suffixes,shr),DEFVERB("[",X,0,0,factors,left),DEFVERBD("[",X,X,X,bnot,bor),DEFVERB("]",0,0,0,same,right),DEFVERBD("`",0,0,0,symbol,apply1),DEFVERBC("`",0,0,0,square,apply2),DEFVERB("$",0,0,0,shape,reshape),DEFVERBD("$",0,0,0,repr,format),DEFVERBD("p",0,0,0,print,udf2),DEFVERBD("P",0,0,0,println,udf2),DEFVERBD("f",0,0,0,selfref1,selfref2),DEFVERBD("F",0,0,0,read,write),DEFVERBD("r",0,X,X,deal,roll),DEFVERBD("t",0,0,0,type,cast),DEFVERBD("E",0,0,0,exit,udf2),DEFVERBD("y",0,0,0,system,system2),DEFVERBD("e",0,0,0,eval,udf2),DEFVERBD("i",0,0,0,import,udf2)};
+vt VERBS[]={DEFVERB(":",0,0,0,const,bind),DEFVERBC(":",0,0,0,udf1,obverse),DEFVERB("+",0,X,X,flip,plus),DEFVERBD("+",X,X,X,fibonacci,gcd),DEFVERBC("+",X,X,X,sin,combine),DEFVERB("-",X,X,X,negate,minus),DEFVERBD("-",X,X,X,atan,atan2),DEFVERB("*",0,X,X,first,times),DEFVERBD("*",X,X,X,factorial,lcm),DEFVERBC("*",X,X,0,double,replicate),DEFVERB("%",X,X,X,reciprocal,divide),DEFVERBD("%",X,X,X,sqrt,root),DEFVERBC("%",X,X,X,halve,idivide),DEFVERB("!",X,X,X,enum,mod),DEFVERBD("!",X,X,X,iota,range),DEFVERBC("!",0,X,0,odometer,chunks),DEFVERB("^",X,X,X,exp,power),DEFVERBD("^",X,X,X,nlog,log),DEFVERB("=",0,X,X,permute,equals),DEFVERBD("=",0,0,0,occurences,mask),DEFVERBC("=",0,0,0,classify,equals),DEFVERB("~",X,X,X,not,not_equals),DEFVERBD("~",X,0,0,sign,insert),DEFVERBC("~",0,0,0,not,not_equals),DEFVERB("<",X,X,X,pred,less),DEFVERBD("<",X,X,X,floor,lesseq),DEFVERBC("<",0,X,0,gradedown,nudge_left),DEFVERB(">",X,X,X,succ,greater),DEFVERBD(">",X,X,X,ceil,greatereq),DEFVERBC(">",0,X,0,gradeup,nudge_right),DEFVERB(",",0,0,0,enlist,join),DEFVERBD(",",X,0,0,enlist,enpair),DEFVERB("#",0,X,0,count,take),DEFVERBD("#",0,0,0,where,copy),DEFVERBC("#",0,0,0,group,buckets),DEFVERB("_",0,X,0,nub,drop),DEFVERBD("_",0,X,0,unbits,unbase),DEFVERBC("_",X,X,X,bits,base),DEFVERB("?",0,0,0,unique,find),DEFVERB("&",0,X,X,flatten,minand),DEFVERB("|",0,X,X,reverse,maxor),DEFVERBD("|",X,X,0,round,rotate),DEFVERBC("|",0,X,0,depth,windows),DEFVERB("@",X,0,X,abs,at),DEFVERBD("@",0,0,0,shuffle,member),DEFVERB("{",0,0,0,head,bin),DEFVERBD("{",0,0,0,tail,cut),DEFVERBC("{",0,X,X,prefixes,shl),DEFVERB("}",0,X,X,behead,xor),DEFVERBD("}",0,0,0,curtail,band),DEFVERBC("}",0,X,X,suffixes,shr),DEFVERB("[",X,0,0,factors,left),DEFVERBD("[",X,X,X,bnot,bor),DEFVERBC("[",X,X,0,primes,parts),DEFVERB("]",0,0,0,same,right),DEFVERBD("`",0,0,0,symbol,apply1),DEFVERBC("`",0,0,0,square,apply2),DEFVERB("$",0,0,0,shape,reshape),DEFVERBD("$",0,0,0,repr,format),DEFVERBD("p",0,0,0,print,udf2),DEFVERBD("P",0,0,0,println,udf2),DEFVERBD("f",0,0,0,selfref1,selfref2),DEFVERBD("F",0,0,0,read,write),DEFVERBD("r",0,X,X,deal,roll),DEFVERBD("t",0,0,0,type,cast),DEFVERBD("E",0,0,0,exit,udf2),DEFVERBD("y",0,0,0,system,system2),DEFVERBD("e",0,0,0,eval,udf2),DEFVERBD("i",0,0,0,import,udf2)};
 Vt*_advfold_m(St*st,vt*self,Vt*x){if(xt!=ARRAY||le(xa))R x;
   Vt*_v=self->bonds->value;
   if(_v->tag!=VERB)R st->udf;
@@ -2359,15 +2387,26 @@ cS VHELP =\
 "-  dyadic  minus         subtract numbers" "\n"\
 "*  monadic first         yield first element of x" "\n"\
 "*  dyadic  times         multiply numbers" "\n"\
+"*. monadic factorial     x!" "\n"\
+"*. dyadic  lcm           compute lcm(x, y)" "\n"\
+"*: monadic double        x * 2" "\n"\
+"*: dyadic  replicate     repeat y x times" "\n"\
 "%  monadic reciprocal    1 / x" "\n"\
 "%  dyadic  divide        divide numbers" "\n"\
+"%. monadic sqrt          compute square root of x" "\n"\
+"%. dyadic  root          compute xth root of y" "\n"\
+"%: monadic halve         x % 2" "\n"\
 "%: dyadic  idivide       same as % divide, but result is always integer" "\n"\
 "!  monadic enum          [0, x)" "\n"\
 "!  dyadic  mod           modulo of numbers" "\n"\
 "!. monadic iota          [1, x]" "\n"\
 "!. dyadic  range         [x, y] (also works for chars and even if x > y)" "\n"\
+"!: monadic odometer      !:10 10 is 0 0,:0 1,: ... 1 0,:1 1,: ... 9 8,:9 9" "\n"\
+"!: dyadic  chunks        split y into x-sized chunks" "\n"\
 "^  monadic exp           e^x" "\n"\
 "^  dyadic  power         raise number to a power" "\n"\
+"^. monadic nlog          ln(x)" "\n"\
+"^. dyadic  log           log(y)/log(x)" "\n"\
 "=  monadic permute       generate permutations of x" "\n"\
 "=  dyadic  equals        test whether x and y are equal" "\n"\
 "=. monadic occurences    count occurences of elts, =.'Hello World!' is 0 0 0 1 0 0 0 1 0 2 0 0" "\n"\
@@ -2382,11 +2421,13 @@ cS VHELP =\
 "<. monadic floor         round x down" "\n"\
 "<. dyadic  lesseq        test whether x is equal or lesser than y" "\n"\
 "<: monadic gradedown     indices of array sorted descending" "\n"\
+"<: dyadic  nudgeleft     shift elts of y to the left filling gap with x" "\n"\
 ">  monadic succ          x + 1" "\n"\
 ">  dyadic  greater       test whether x is greater than y" "\n"\
 ">. monadic ceil          round x up" "\n"\
 ">. dyadic  greatereq     test whether x is equal or greater than y" "\n"\
 ">: monadic gradeup       indices of array sorted ascending" "\n"\
+">: dyadic  nudgeright    shift elts of y to the right filling gap with x" "\n"\
 ",  monadic enlist        put x into 1-elt array" "\n"\
 ",  dyadic  join          concat x and y" "\n"\
 ",. monadic enfile        ame as , enlist but with infinite rank, ,.1 2 3 is (,1),:(,2),:(,3)" "\n"\
@@ -2399,7 +2440,9 @@ cS VHELP =\
 "_  monadic nub           mark all unique elts of x, e.g. _'abracadabra' yields 1 1 1 0 1 0 1 0 0 0 0" "\n"\
 "_  dyadic  drop          remove first x elts of y (or last if x < 0)" "\n"\
 "_. monadic unbits        _.1 0 1 is 5" "\n"\
+"_. dyadic  unbase        10_.4 5 6 is 456" "\n"\
 "_: monadic bits          _:5 is 1 0 1" "\n"\
+"_: dyadic  base          10_:4242 is 4 2 4 2" "\n"\
 "?  monadic unique        distinct elts of x, same as ]#._" "\n"\
 "?  dyadic  find          find all indices of x in y" "\n"\
 "&  monadic flatten       flatten an array, same as ,//." "\n"\
@@ -2407,29 +2450,47 @@ cS VHELP =\
 "|  monadic reverse       reverse an array" "\n"\
 "|  dyadic  maxor         get max of two numbers (for 0/1s is same as logical or)" "\n"\
 "|. monadic round         round x" "\n"\
+"|. dyadic  rotate        rotate array x times clockwise (-x for counterclockwise)" "\n"\
+"|: monadic depth         find max depth of x, |:,,,y yields 3" "\n"\
+"|: dyadic  windows       yields all contiguous x-sized subarrays of y" "\n"\
 "@  monadic abs           |x|" "\n"\
 "@  dyadic  at            pick elts from x by indices from y" "\n"\
-"{  monadic head          all elts of x except last, same as -1_" "\n"\
+"{  monadic head          first two elts of x, same as 2#" "\n"\
 "{  dyadic  bin           bin search, e.g. 1 3 5 7 9{8 9 0 yields 3 4 -1" "\n"\
+"{. monadic tail          last elt of x" "\n"\
+"{: monadic prefixes      prefixes of x, same as |}.\\." "\n"\
+"{: dyadic  shl           x << y" "\n"\
 "}  monadic behead        all elts of x except first, same as 1_" "\n"\
+"}  dyadic  xor           x ^ y" "\n"\
+"}. monadic curtail       all elts of x except last, same as -1_" "\n"\
+"}: monadic suffixes      suffixes of x, same as }.\\." "\n"\
+"}: dyadic  shr           x >> y" "\n"\
 "[  monadic factors       compute prime factors of x" "\n"\
-"[  dyadic  left          yield x" "\n"
-"]  monadic same          yield x (i.e. identity)" "\n"
-"]  dyadic  right         yield y (i.e. right argument)" "\n"
-"$  monadic shape         yield shape of x" "\n"
-"$  dyadic  reshape       reshape y to shape x" "\n"
+"[  dyadic  left          yield x" "\n"\
+"[. monadic bnot          ~x" "\n"\
+"[. dyadic  bor           x | y" "\n"\
+"[: monadic primes        find primes in range [2, x]" "\n"\
+"[: dyadic  parts         split y into x parts" "\n"\
+"]  monadic same          yield x (i.e. identity)" "\n"\
+"]  dyadic  right         yield y (i.e. right argument)" "\n"\
+"$  monadic shape         yield shape of x" "\n"\
+"$  dyadic  reshape       reshape y to shape x" "\n"\
 "";
 cS V2HELP =\
 "p. monadic print         print x" "\n"\
 "P. monadic println       print x and a \\n" "\n"\
 "f. monadic selfref1      monadic reference to current function or rhs of bind" "\n"\
 "f. dyadic  selfref2      dyadic reference to current function or rhs of bind" "\n"\
+"F. monadic read          read file (x=0 to read stdin)" "\n"\
+"F. dyadic  write         write file (y=0 to write to stderr)" "\n"\
 "t. monadic type          type of x, array=0, verb=1, symbol=2, number=3, char=4, nil=5, udf=6" "\n"\
 "r. monadic deal          yield random elt of x" "\n"\
 "r. dyadic  roll          roll xdy (note: y is 0-based, so >xr.y for 1-based)" "\n"\
+"e. monadic eval          eval expression, yields udf on parse error" "\n"\
 "i. monadic import        load and eval source file" "\n"\
 "y. monadic system        exec system command (yields output)" "\n"\
 "y. dyadic  system2       exec system command with input" "\n"\
+"E. monadic exit          exit with exit code" "\n"\
 "";
 cS AHELP =\
 "f\"       each          >\"1 2 3 yields 2 3 4" "\n"\
