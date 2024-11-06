@@ -13,6 +13,8 @@
 #include<sys/wait.h>
 #include<errno.h>
 #include<gc.h>
+#include<ffi.h>
+#include<dlfcn.h>
 #define VER "0.1alep"
 #define R return
 #define BR break
@@ -1800,6 +1802,136 @@ Vt*vimport(St*st,vt*self,Vt*x){S path=Vshow(x);
   FR(path);
   Vt*v=Srun(st,(S )buf);
   FR(buf);R v;}
+Vt*vforeign(St*st,vt*self,Vt*x,Vt*y){if(xt!=ARRAY)x=venlist(st,N,x);
+  S pth=Vshow(y);
+  S lib;
+  S sig;
+  S fun;
+  lib=strtok(pth,":");
+  if(!lib)R st->udf;
+  sig=strtok(N,":");
+  if(!sig)R st->udf;
+  fun=strtok(N,":");
+  if(!fun)R st->udf;
+  Z argc=strlen(sig);
+  if(argc<1)R st->udf;
+  argc--;
+  if(argc!=xal)R st->udf;
+  ffi_cif cif;
+  ffi_type*ret;
+  ffi_type*args[argc];
+  P values[argc];
+  P pool[argc];
+  Z fc=0;
+  P retv=N;
+  C rett;
+  Z retvsz=0;
+  for(I i=0;i<strlen(sig);i++){ffi_type*t;
+    P v;
+    SW(sig[i]){CS '$':t=&ffi_type_pointer;BR;
+      CS 'p':t=&ffi_type_pointer;BR;
+      CS 'v':if(i!=0)goto cleanup;
+        t=&ffi_type_void;BR;
+      CS 'i':t=&ffi_type_sint;BR;
+      CS 'l':t=&ffi_type_slong;BR;
+      CS 'f':t=&ffi_type_float;BR;
+      CS 'd':t=&ffi_type_double;BR;
+      CS 'c':t=&ffi_type_uchar;BR;
+      default:goto cleanup;}
+    if(i==0){rett=sig[0];
+      ret=t;
+      SW(rett){CS '$':CS '@':retvsz=SO(S );BR;
+        CS 'p':retvsz=SO(P );BR;
+        CS 'v':retvsz=0;BR;
+        CS 'i':retvsz=SO(int);BR;
+        CS 'l':retvsz=SO(long);BR;
+        CS 'f':retvsz=SO(float);BR;
+        CS 'd':retvsz=SO(D);BR;
+        CS 'c':retvsz=SO(UC);BR;}}else{SW(sig[i]){CS '$':CS '@':{Vt*vt=xad[i-1];
+          pool[i-1]=Vshow(vt);
+          v=pool[i-1];
+          fc++;}BR;
+        CS 'p':{P _pv;
+          Vt*vt=xad[i-1];
+          if(vt->tag!=NUM)goto cleanup;
+          _pv=(P )(Z)fabs(vt->val.number);
+          pool[i-1]=ma(SO(P ));
+          memcpy(pool[i-1],&_pv,SO(P ));
+          v=pool[i-1];
+          fc++;}BR;
+        CS 'i':{I _iv;
+          Vt*vt=xad[i-1];
+          if(vt->tag!=NUM)goto cleanup;
+          _iv=(int)vt->val.number;
+          pool[i-1]=ma(SO(int));
+          memcpy(pool[i-1],&_iv,SO(int));
+          v=pool[i-1];
+          fc++;}BR;
+        CS 'l':{long _lv;
+          Vt*_vt=xad[i-1];
+          if(_vt->tag!=NUM)goto cleanup;
+          _lv=(long)_vt->val.number;
+          pool[i-1]=ma(SO(long));
+          memcpy(pool[i-1],&_lv,SO(long));
+          v=pool[i-1];
+          fc++;}BR;
+        CS 'f':{float _fv;
+          Vt*_vt=xad[i-1];
+          if(_vt->tag!=NUM)goto cleanup;
+          _fv=(float)_vt->val.number;
+          pool[i-1]=ma(SO(float));
+          memcpy(pool[i-1],&_fv,SO(float));
+          v=pool[i-1];
+          fc++;}BR;
+        CS 'd':{D _dv;
+          Vt*_vt=xad[i-1];
+          if(_vt->tag!=NUM)goto cleanup;
+          _dv=(D)_vt->val.number;
+          pool[i-1]=ma(SO(D));
+          memcpy(pool[i-1],&_dv,SO(D));
+          v=pool[i-1];
+          fc++;}BR;
+        CS 'c':{UC _cv;
+          Vt*_vt=xad[i-1];
+          if(_vt->tag!=CHAR)goto cleanup;
+          _cv=(UC)_vt->val._char;
+          pool[i-1]=ma(SO(UC));
+          memcpy(pool[i-1],&_cv,SO(UC));
+          v=pool[i-1];
+          fc++;}BR;}
+      args[i-1]=t;
+      values[i-1]=v;}}
+  P dlh=dlopen(lib,RTLD_LAZY);
+  if(!dlh)goto cleanup;
+  P exfn=dlsym(dlh,fun);
+  S e=dlerror();
+  if(!exfn||e)goto cleanup;
+  if(ffi_prep_cif(&cif,FFI_DEFAULT_ABI,argc,ret,args)!=FFI_OK)goto cleanup;
+  if(retvsz)retv=ma(retvsz);
+  ffi_call(&cif,exfn,retv,values);
+  dlclose(dlh);
+  Vt*rv=st->nil;
+  SW(rett){CS 'v':BR;
+    CS '$':{S s=*(S*)retv;
+      Z z=strlen(s);
+      Ar*l=Ank(z);
+      for(Z i=0;i<z;i++)l->data[i]=CHARS[s[i]];
+      rv=Vna(l);}BR;
+    CS '@':{S s=*(S*)retv;
+      Z z=strlen(s);
+      Ar*l=Ank(z);
+      for(Z i=0;i<z;i++)l->data[i]=CHARS[s[i]];
+      rv=Vna(l);
+      free(s);}BR;
+    CS 'p':rv=Vnn((Z)*(P*)retv);BR;
+    CS 'i':rv=Vnn(*(int*)retv);BR;
+    CS 'l':rv=Vnn(*(long*)retv);BR;
+    CS 'f':rv=Vnn(*(float*)retv);BR;
+    CS 'd':rv=Vnn(*(D*)retv);BR;
+    CS 'c':rv=Vnc(*(UC*)retv);BR;}
+  FR(retv);
+  for(Z i=0;i<fc;i++)FR(pool[i]);R rv;
+cleanup:for(Z i=0;i<fc;i++)FR(pool[i]);R st->udf;}
 Vt*vexplode(St*st,vt*self,Vt*x,Vt*y){S del=Vshow(x);
   S s=Vshow(y);
   Z dell=strlen(del);
@@ -1845,7 +1977,7 @@ Vt*vudf2(St*st,vt*self,Vt*x,Vt*y){R st->udf;}
 #define DEFVERB(__symb,__rm,__rl,__rr,__m,__d){__symb,{__rm,__rl,__rr},N,F,F,v##__m,v##__d}
 #define DEFVERBD(__symb,__rm,__rl,__rr,__m,__d){__symb ".",{__rm,__rl,__rr},N,F,F,v##__m,v##__d}
 #define DEFVERBC(__symb,__rm,__rl,__rr,__m,__d){__symb ":",{__rm,__rl,__rr},N,F,F,v##__m,v##__d}
-vt VERBS[]={DEFVERB(":",0,0,0,const,bind),DEFVERBC(":",X,0,0,unbind,obverse),DEFVERB("+",0,X,X,flip,plus),DEFVERBD("+",X,X,X,fibonacci,gcd),DEFVERBC("+",X,X,X,sin,combine),DEFVERB("-",X,X,X,negate,minus),DEFVERBD("-",X,X,X,atan,atan2),DEFVERB("*",0,X,X,first,times),DEFVERBD("*",X,X,X,factorial,lcm),DEFVERBC("*",X,X,0,double,replicate),DEFVERB("%",X,X,X,reciprocal,divide),DEFVERBD("%",X,X,X,sqrt,root),DEFVERBC("%",X,X,X,halve,idivide),DEFVERB("!",X,X,X,enum,mod),DEFVERBD("!",X,X,X,iota,range),DEFVERBC("!",0,X,0,odometer,chunks),DEFVERB("^",X,X,X,exp,power),DEFVERBD("^",X,X,X,nlog,log),DEFVERB("=",0,X,X,permute,equals),DEFVERBD("=",0,0,0,occurences,mask),DEFVERBC("=",0,0,0,classify,equals),DEFVERB("~",X,X,X,not,not_equals),DEFVERBD("~",X,0,0,sign,insert),DEFVERBC("~",0,0,0,not,not_equals),DEFVERB("<",X,X,X,pred,less),DEFVERBD("<",X,X,X,floor,lesseq),DEFVERBC("<",0,X,0,gradedown,nudge_left),DEFVERB(">",X,X,X,succ,greater),DEFVERBD(">",X,X,X,ceil,greatereq),DEFVERBC(">",0,X,0,gradeup,nudge_right),DEFVERB(",",0,0,0,enlist,join),DEFVERBD(",",X,0,0,enlist,enpair),DEFVERB("#",0,X,0,count,take),DEFVERBD("#",0,0,0,where,copy),DEFVERBC("#",0,0,0,group,buckets),DEFVERB("_",0,X,0,nub,drop),DEFVERBD("_",0,X,0,unbits,unbase),DEFVERBC("_",X,X,X,bits,base),DEFVERB("?",0,0,0,unique,find),DEFVERB("&",0,X,X,flatten,minand),DEFVERB("|",0,X,X,reverse,maxor),DEFVERBD("|",X,X,0,round,rotate),DEFVERBC("|",0,X,0,depth,windows),DEFVERB("@",X,0,X,abs,at),DEFVERBD("@",0,0,0,shuffle,member),DEFVERBC("@",0,0,0,infix,indexof),DEFVERB("{",0,0,0,head,bin),DEFVERBD("{",0,0,0,tail,cut),DEFVERBC("{",0,X,X,prefixes,shl),DEFVERB("}",0,X,X,behead,xor),DEFVERBD("}",0,0,0,curtail,band),DEFVERBC("}",0,X,X,suffixes,shr),DEFVERB("[",X,0,0,factors,left),DEFVERBD("[",X,X,X,bnot,bor),DEFVERBC("[",X,X,0,primes,parts),DEFVERB("]",0,0,0,same,right),DEFVERBD("]",0,X,X,sort,outof),DEFVERBC("]",0,0,0,unsort,explode),DEFVERBD("`",0,0,0,symbol,apply1),DEFVERBC("`",0,0,0,square,apply2),DEFVERB("$",0,0,0,shape,reshape),DEFVERBD("$",0,0,0,repr,format),DEFVERBC("$",X,0,0,eye,implode),DEFVERBD("p",0,0,0,print,udf2),DEFVERBD("P",0,0,0,println,udf2),DEFVERBD("f",0,0,0,selfref1,selfref2),DEFVERBD("F",0,0,0,read,write),DEFVERBD("r",0,X,X,deal,roll),DEFVERBD("t",0,0,0,type,cast),DEFVERBD("E",0,0,0,exit,udf2),DEFVERBD("y",0,0,0,system,system2),DEFVERBD("e",0,0,0,eval,udf2),DEFVERBD("i",0,0,0,import,udf2),DEFVERBD("L",0,0,0,udf1,tackleft),DEFVERBD("R",0,0,0,udf1,tackright)};
+vt VERBS[]={DEFVERB(":",0,0,0,const,bind),DEFVERBC(":",X,0,0,unbind,obverse),DEFVERB("+",0,X,X,flip,plus),DEFVERBD("+",X,X,X,fibonacci,gcd),DEFVERBC("+",X,X,X,sin,combine),DEFVERB("-",X,X,X,negate,minus),DEFVERBD("-",X,X,X,atan,atan2),DEFVERB("*",0,X,X,first,times),DEFVERBD("*",X,X,X,factorial,lcm),DEFVERBC("*",X,X,0,double,replicate),DEFVERB("%",X,X,X,reciprocal,divide),DEFVERBD("%",X,X,X,sqrt,root),DEFVERBC("%",X,X,X,halve,idivide),DEFVERB("!",X,X,X,enum,mod),DEFVERBD("!",X,X,X,iota,range),DEFVERBC("!",0,X,0,odometer,chunks),DEFVERB("^",X,X,X,exp,power),DEFVERBD("^",X,X,X,nlog,log),DEFVERB("=",0,X,X,permute,equals),DEFVERBD("=",0,0,0,occurences,mask),DEFVERBC("=",0,0,0,classify,equals),DEFVERB("~",X,X,X,not,not_equals),DEFVERBD("~",X,0,0,sign,insert),DEFVERBC("~",0,0,0,not,not_equals),DEFVERB("<",X,X,X,pred,less),DEFVERBD("<",X,X,X,floor,lesseq),DEFVERBC("<",0,X,0,gradedown,nudge_left),DEFVERB(">",X,X,X,succ,greater),DEFVERBD(">",X,X,X,ceil,greatereq),DEFVERBC(">",0,X,0,gradeup,nudge_right),DEFVERB(",",0,0,0,enlist,join),DEFVERBD(",",X,0,0,enlist,enpair),DEFVERB("#",0,X,0,count,take),DEFVERBD("#",0,0,0,where,copy),DEFVERBC("#",0,0,0,group,buckets),DEFVERB("_",0,X,0,nub,drop),DEFVERBD("_",0,X,0,unbits,unbase),DEFVERBC("_",X,X,X,bits,base),DEFVERB("?",0,0,0,unique,find),DEFVERB("&",0,X,X,flatten,minand),DEFVERB("|",0,X,X,reverse,maxor),DEFVERBD("|",X,X,0,round,rotate),DEFVERBC("|",0,X,0,depth,windows),DEFVERB("@",X,0,X,abs,at),DEFVERBD("@",0,0,0,shuffle,member),DEFVERBC("@",0,0,0,infix,indexof),DEFVERB("{",0,0,0,head,bin),DEFVERBD("{",0,0,0,tail,cut),DEFVERBC("{",0,X,X,prefixes,shl),DEFVERB("}",0,X,X,behead,xor),DEFVERBD("}",0,0,0,curtail,band),DEFVERBC("}",0,X,X,suffixes,shr),DEFVERB("[",X,0,0,factors,left),DEFVERBD("[",X,X,X,bnot,bor),DEFVERBC("[",X,X,0,primes,parts),DEFVERB("]",0,0,0,same,right),DEFVERBD("]",0,X,X,sort,outof),DEFVERBC("]",0,0,0,unsort,explode),DEFVERBD("`",0,0,0,symbol,apply1),DEFVERBC("`",0,0,0,square,apply2),DEFVERB("$",0,0,0,shape,reshape),DEFVERBD("$",0,0,0,repr,format),DEFVERBC("$",X,0,0,eye,implode),DEFVERBD("p",0,0,0,print,udf2),DEFVERBD("P",0,0,0,println,udf2),DEFVERBD("f",0,0,0,selfref1,selfref2),DEFVERBD("F",0,0,0,read,write),DEFVERBD("r",0,X,X,deal,roll),DEFVERBD("t",0,0,0,type,cast),DEFVERBD("E",0,0,0,exit,udf2),DEFVERBD("y",0,0,0,system,system2),DEFVERBD("e",0,0,0,eval,udf2),DEFVERBD("i",0,0,0,import,foreign),DEFVERBD("L",0,0,0,udf1,tackleft),DEFVERBD("R",0,0,0,udf1,tackright)};
 Vt*_advfold_m(St*st,vt*self,Vt*x){if(xt!=ARRAY||!xad)R x;
   Vt*_v=self->bonds->data[0];
   if(_v->tag!=VERB)R st->udf;
@@ -2493,6 +2625,7 @@ cS V2HELP =\
 "r. dyadic  roll          roll xdy (note: y is 0-based, so >xr.y for 1-based)" "\n"\
 "e. monadic eval          eval expression, yields udf on parse error" "\n"\
 "i. monadic import        load and eval source file" "\n"\
+"i. dyadic  foreign       call external function (lhs is array of arguments), e.g. .5i.'libm.so:dd:sin'" "\n"\
 "y. monadic system        exec system command (yields output)" "\n"\
 "y. dyadic  system2       exec system command with input" "\n"\
 "E. monadic exit          exit with exit code" "\n"\
