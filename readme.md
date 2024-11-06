@@ -84,6 +84,13 @@ l 3
 9 18 27 36 45 54 63 72 81
 ```
 
+## Duplicate zeroes keeping the same shape
+```
+    dzks:##]#.(>0=)
+    dzks 1 0 2 3 0 4 5 0
+1 0 0 2 3 0 0 4
+```
+
 # Quick reference (also available in the interpreter itself)
 
 ```
