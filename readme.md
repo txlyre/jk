@@ -262,8 +262,8 @@ $: dyadic  implode       join y inserting x between
 
 p. monadic print         print x
 P. monadic println       print x and a \n
-s. monadic selfref1      monadic reference to current function or rhs of bind
-s. dyadic  selfref2      dyadic reference to current function or rhs of bind
+s. monadic selfref1      monadic reference to current function or rhs of bind or top-most train
+s. dyadic  selfref2      dyadic reference to current function or rhs of bind or top-most train
 F. monadic read          read file (x=0 to read stdin)
 F. dyadic  write         write file (y=0 to write to stderr)
 t. monadic type          type of x, array=0, verb=1, symbol=2, number=3, char=4, nil=5, udf=6
