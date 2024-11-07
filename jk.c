@@ -371,7 +371,8 @@ struct _St{Tt*env;
   Vt*nil;
   Vt*udf;
   Vt*unit;
-  vt*at;};
+  vt*at;
+  B bn;};
 struct _vt{S name;
   UI rank[3];
   Ar*bonds;
@@ -683,11 +684,13 @@ B nca(Nt*node,unsigned int*argc){if(!node)R F;
     if(nca(node->b,argc))R T;}elif(node->tag==N_DYAD||node->tag==N_FORK||node->tag==N_OVER||node->tag==N_INDEX2){if(nca(node->a,argc))R T;
     if(nca(node->b,argc))R T;
     if(nca(node->c,argc))R T;}elif(node->tag==N_ADV){if(nca(node->a,argc))R T;}elif(node->tag==N_STRAND){Ar*t=node->l;
-    for(Z i=0;i<t->length;i++)if(nca(t->data[i],argc))R T;}
+    for(Z i=0;i<t->length;i++)if(nca(t->data[i],argc))R T;}elif(node->tag==N_BIND){if(nca(node->b,argc))R T;}
   R F;}
 Vt*Swalk(St*st,Nt*node);
-Vt*_const_m(St*st,vt*self,Vt*x){R self->bonds->data[0];}
-Vt*_const_d(St*st,vt*self,Vt*x,Vt*y){R self->bonds->data[0];}
+Vt*_const_m(St*st,vt*self,Vt*x){R Swalk(st,self->bonds->data[0]);}
+Vt*_const_d(St*st,vt*self,Vt*x,Vt*y){R Swalk(st,self->bonds->data[0]);}
+Vt*_constv_m(St*st,vt*self,Vt*x){R self->bonds->data[0];}
+Vt*_constv_d(St*st,vt*self,Vt*x,Vt*y){R self->bonds->data[0];}
 Vt*_fun_m(St*st,vt*self,Vt*x){Ar*args=An();
   Ap(args,x);
   Ap(args,self);
@@ -734,7 +737,7 @@ Vt*Swalk(St*st,Nt*node){if(!node)R st->nil;
     nv->rank[0]=0;
     nv->rank[1]=0;
     nv->rank[2]=0;
-    if(argc==0){Ap(nv->bonds,Swalk(st,node->a));
+    if(argc==0){Ap(nv->bonds,node->a);
       nv->monad=_const_m;
       nv->dyad=_const_d;}elif(argc==1){Ap(nv->bonds,node->a);
       nv->monad=_fun_m;
@@ -854,10 +857,14 @@ Vt*Swalk(St*st,Nt*node){if(!node)R st->nil;
     if(node->dp<2)nv->mark=T;R Vnv(nv);}
   CS N_BIND:{Vt*l=node->a->v;
     Nt*b=node->b;
+    if(st->bn||st->args->data||node->dp!=0){Tset(st->env,l->val.symbol,Swalk(st,b));BR;}
     UI argc=0;
     nca(b,&argc);
     if(argc!=0)b=Nn1(N_FUN,b);
+    B t=st->bn;
+    st->bn=T;
     Vt*r=Swalk(st,b);
+    st->bn=F;
     if(argc!=0){FR(r->val.verb->name);
       r->val.verb->name=l->val.symbol;}
     if(r->tag==VERB&&argc==0)r->val.verb->mark=T;
@@ -866,7 +873,7 @@ Vt*Swalk(St*st,Nt*node){if(!node)R st->nil;
         ov->val.verb->monad=r->val.verb->monad;BR;}
       if(!ov->val.verb->dyad&&r->val.verb->dyad){Ap(ov->val.verb->bonds,r->val.verb->bonds->data[1]);
         ov->val.verb->dyad=r->val.verb->dyad;BR;}}
-    Tset(st->env,l->val.symbol,r);}}
+    Tset(st->env,l->val.symbol,r);}BR;}
   R st->nil;}
 Vt*vconst(St*st,vt*self,Vt*x){vt*nv=vnew();
   nv->bonds=Ank(1);
@@ -878,8 +885,8 @@ Vt*vconst(St*st,vt*self,Vt*x){vt*nv=vnew();
   nv->rank[0]=0;
   nv->rank[1]=0;
   nv->rank[2]=0;
-  nv->monad=_const_m;
-  nv->dyad=_const_d;R Vnv(nv);}
+  nv->monad=_constv_m;
+  nv->dyad=_constv_d;R Vnv(nv);}
 Vt*vbind(St*st,vt*self,Vt*x,Vt*y){if(xt==SYM){if(yt==VERB)yV->mark=T;
     Tset(st->env,xY,y);}
   R st->udf;}
@@ -1607,7 +1614,8 @@ Vt*vread(St*st,vt*self,Vt*x){if(x==NUMS[0]){Bt*buf=Bnew();
     Ar*r=Ank(size);
     for(Z i=0;i<size;i++)r->data[i]=CHARS[s[i]];
     FR(s);R Vna(r);}
-  elif(x==NUMS[1]){C line[512];
+  elif(x==NUMS[1])R Vnc((UC)fgetc(stdin));
+  elif(x==NUMS[2]){C line[512];
     if(!fgets(line,SO(line),stdin))R st->udf;
     Z z=strlen(line);
     Ar*r=Ank(z);
@@ -1800,18 +1808,15 @@ Vt*veval(St*st,vt*self,Vt*x){S s=Vshow(x);
   Vt*v=Srun(st,s);
   FR(s);
   unguard();R v;}
+V jkexec(St*st,FILE*fd,B isrepl,S*s);
 Vt*vimport(St*st,vt*self,Vt*x){S path=Vshow(x);
   FILE*fd=fopen(path,"rb");
   if(!fd){FR(path);R st->udf;}
-  fseek(fd,0,SEEK_END);
-  Z size=ftell(fd);
-  fseek(fd,0,SEEK_SET);
-  UC*buf=ma(size+1);
-  size=fread(buf,SO(UC),size,fd);
+  S s=N;
+  jkexec(st,fd,F,&s);
+  if(s)FR(s);
   fclose(fd);
-  FR(path);
-  Vt*v=Srun(st,(S )buf);
-  FR(buf);R v;}
+  FR(path);R st->nil;}
 Vt*vforeign(St*st,vt*self,Vt*x,Vt*y){if(xt!=ARRAY)x=venlist(st,N,x);
   S pth=Vshow(y);
   S lib;
@@ -1981,13 +1986,16 @@ Vt*veye(St*st,vt*self,Vt*x){if(xt==NUM&&!spnp(xn)){Z k=fabs(xn);
     R Vna(r);}
   R st->udf;}
 Vt*vinfix(St*st,vt*self,Vt*x){R vbehead(st,N,vprefixes(st,N,x));}
+Vt*vvalue(St*st,vt*self,Vt*x){S s=Vshow(x);
+  Vt*r=Tget(st->env,s);
+  FR(s);R r?r:st->udf;}
 Vt*vudf1(St*st,vt*self,Vt*x){R st->udf;}
 Vt*vudf2(St*st,vt*self,Vt*x,Vt*y){R st->udf;}
 #define X UINT_MAX
 #define DEFVERB(__symb,__rm,__rl,__rr,__m,__d){__symb,{__rm,__rl,__rr},N,F,F,v##__m,v##__d}
 #define DEFVERBD(__symb,__rm,__rl,__rr,__m,__d){__symb ".",{__rm,__rl,__rr},N,F,F,v##__m,v##__d}
 #define DEFVERBC(__symb,__rm,__rl,__rr,__m,__d){__symb ":",{__rm,__rl,__rr},N,F,F,v##__m,v##__d}
-vt VERBS[]={DEFVERB(":",0,0,0,const,bind),DEFVERBC(":",X,0,0,unbind,obverse),DEFVERB("+",0,X,X,flip,plus),DEFVERBD("+",X,X,X,fibonacci,gcd),DEFVERBC("+",X,X,X,sin,combine),DEFVERB("-",X,X,X,negate,minus),DEFVERBD("-",X,X,X,atan,atan2),DEFVERB("*",0,X,X,first,times),DEFVERBD("*",X,X,X,factorial,lcm),DEFVERBC("*",X,X,0,double,replicate),DEFVERB("%",X,X,X,reciprocal,divide),DEFVERBD("%",X,X,X,sqrt,root),DEFVERBC("%",X,X,X,halve,idivide),DEFVERB("!",X,X,X,enum,mod),DEFVERBD("!",X,X,X,iota,range),DEFVERBC("!",0,X,0,odometer,chunks),DEFVERB("^",X,X,X,exp,power),DEFVERBD("^",X,X,X,nlog,log),DEFVERB("=",0,X,X,permute,equals),DEFVERBD("=",0,0,0,occurences,mask),DEFVERBC("=",0,0,0,classify,equals),DEFVERB("~",X,X,X,not,not_equals),DEFVERBD("~",X,0,0,sign,insert),DEFVERBC("~",0,0,0,not,not_equals),DEFVERB("<",X,X,X,pred,less),DEFVERBD("<",X,X,X,floor,lesseq),DEFVERBC("<",0,X,0,gradedown,nudge_left),DEFVERB(">",X,X,X,succ,greater),DEFVERBD(">",X,X,X,ceil,greatereq),DEFVERBC(">",0,X,0,gradeup,nudge_right),DEFVERB(",",0,0,0,enlist,join),DEFVERBD(",",X,0,0,enlist,enpair),DEFVERB("#",0,X,0,count,take),DEFVERBD("#",0,0,0,where,copy),DEFVERBC("#",0,0,0,group,buckets),DEFVERB("_",0,X,0,nub,drop),DEFVERBD("_",0,X,0,unbits,unbase),DEFVERBC("_",X,X,X,bits,base),DEFVERB("?",0,0,0,unique,find),DEFVERB("&",0,X,X,flatten,minand),DEFVERB("|",0,X,X,reverse,maxor),DEFVERBD("|",X,X,0,round,rotate),DEFVERBC("|",0,X,0,depth,windows),DEFVERB("@",X,0,X,abs,at),DEFVERBD("@",0,0,0,shuffle,member),DEFVERBC("@",0,0,0,infix,indexof),DEFVERB("{",0,0,0,head,bin),DEFVERBD("{",0,0,0,tail,cut),DEFVERBC("{",0,X,X,prefixes,shl),DEFVERB("}",0,X,X,behead,xor),DEFVERBD("}",0,0,0,curtail,band),DEFVERBC("}",0,X,X,suffixes,shr),DEFVERB("[",X,0,0,factors,left),DEFVERBD("[",X,X,X,bnot,bor),DEFVERBC("[",X,X,0,primes,parts),DEFVERB("]",0,0,0,same,right),DEFVERBD("]",0,X,X,sort,outof),DEFVERBC("]",0,0,0,unsort,explode),DEFVERBD("`",0,0,0,symbol,apply1),DEFVERBC("`",0,0,0,square,apply2),DEFVERB("$",0,0,0,shape,reshape),DEFVERBD("$",0,0,0,repr,format),DEFVERBC("$",X,0,0,eye,implode),DEFVERBD("p",0,0,0,print,udf2),DEFVERBD("P",0,0,0,println,udf2),DEFVERBD("s",0,0,0,selfref1,selfref2),DEFVERBD("F",0,0,0,read,write),DEFVERBD("r",0,X,X,deal,roll),DEFVERBD("t",0,0,0,type,cast),DEFVERBD("E",0,0,0,exit,udf2),DEFVERBD("y",0,0,0,system,system2),DEFVERBD("e",0,0,0,eval,udf2),DEFVERBD("i",0,0,0,import,foreign),DEFVERBD("L",0,0,0,udf1,tackleft),DEFVERBD("R",0,0,0,udf1,tackright)};
+vt VERBS[]={DEFVERB(":",0,0,0,const,bind),DEFVERBC(":",X,0,0,unbind,obverse),DEFVERB("+",0,X,X,flip,plus),DEFVERBD("+",X,X,X,fibonacci,gcd),DEFVERBC("+",X,X,X,sin,combine),DEFVERB("-",X,X,X,negate,minus),DEFVERBD("-",X,X,X,atan,atan2),DEFVERB("*",0,X,X,first,times),DEFVERBD("*",X,X,X,factorial,lcm),DEFVERBC("*",X,X,0,double,replicate),DEFVERB("%",X,X,X,reciprocal,divide),DEFVERBD("%",X,X,X,sqrt,root),DEFVERBC("%",X,X,X,halve,idivide),DEFVERB("!",X,X,X,enum,mod),DEFVERBD("!",X,X,X,iota,range),DEFVERBC("!",0,X,0,odometer,chunks),DEFVERB("^",X,X,X,exp,power),DEFVERBD("^",X,X,X,nlog,log),DEFVERB("=",0,X,X,permute,equals),DEFVERBD("=",0,0,0,occurences,mask),DEFVERBC("=",0,0,0,classify,equals),DEFVERB("~",X,X,X,not,not_equals),DEFVERBD("~",X,0,0,sign,insert),DEFVERBC("~",0,0,0,not,not_equals),DEFVERB("<",X,X,X,pred,less),DEFVERBD("<",X,X,X,floor,lesseq),DEFVERBC("<",0,X,0,gradedown,nudge_left),DEFVERB(">",X,X,X,succ,greater),DEFVERBD(">",X,X,X,ceil,greatereq),DEFVERBC(">",0,X,0,gradeup,nudge_right),DEFVERB(",",0,0,0,enlist,join),DEFVERBD(",",X,0,0,enlist,enpair),DEFVERB("#",0,X,0,count,take),DEFVERBD("#",0,0,0,where,copy),DEFVERBC("#",0,0,0,group,buckets),DEFVERB("_",0,X,0,nub,drop),DEFVERBD("_",0,X,0,unbits,unbase),DEFVERBC("_",X,X,X,bits,base),DEFVERB("?",0,0,0,unique,find),DEFVERB("&",0,X,X,flatten,minand),DEFVERB("|",0,X,X,reverse,maxor),DEFVERBD("|",X,X,0,round,rotate),DEFVERBC("|",0,X,0,depth,windows),DEFVERB("@",X,0,X,abs,at),DEFVERBD("@",0,0,0,shuffle,member),DEFVERBC("@",0,0,0,infix,indexof),DEFVERB("{",0,0,0,head,bin),DEFVERBD("{",0,0,0,tail,cut),DEFVERBC("{",0,X,X,prefixes,shl),DEFVERB("}",0,X,X,behead,xor),DEFVERBD("}",0,0,0,curtail,band),DEFVERBC("}",0,X,X,suffixes,shr),DEFVERB("[",X,0,0,factors,left),DEFVERBD("[",X,X,X,bnot,bor),DEFVERBC("[",X,X,0,primes,parts),DEFVERB("]",0,0,0,same,right),DEFVERBD("]",0,X,X,sort,outof),DEFVERBC("]",0,0,0,unsort,explode),DEFVERBD("`",0,0,0,symbol,apply1),DEFVERBC("`",0,0,0,square,apply2),DEFVERB("$",0,0,0,shape,reshape),DEFVERBD("$",0,0,0,repr,format),DEFVERBC("$",X,0,0,eye,implode),DEFVERBD("p",0,0,0,print,udf2),DEFVERBD("P",0,0,0,println,udf2),DEFVERBD("s",0,0,0,selfref1,selfref2),DEFVERBD("F",0,0,0,read,write),DEFVERBD("r",0,X,X,deal,roll),DEFVERBD("t",0,0,0,type,cast),DEFVERBD("E",0,0,0,exit,udf2),DEFVERBD("y",0,0,0,system,system2),DEFVERBD("e",0,0,0,eval,udf2),DEFVERBD("i",0,0,0,import,foreign),DEFVERBD("L",0,0,0,udf1,tackleft),DEFVERBD("R",0,0,0,udf1,tackright),DEFVERBD("v",0,0,0,value,udf2)};
 Vt*_advfold_m(St*st,vt*self,Vt*x){if(xt!=ARRAY||!xad)R x;
   Vt*_v=self->bonds->data[0];
   if(_v->tag!=VERB)R st->udf;
@@ -2448,7 +2456,9 @@ B is_apply(Nt*n){R n->tag==N_LITERAL&&n->v->tag==VERB&&(strcmp(n->v->val.verb->n
 B is_obverse(Nt*n){R n->tag==N_LITERAL&&n->v->tag==VERB&&strcmp(n->v->val.verb->name,"::")==0;}
 Nt*PPexpr(Pt*parser){Tkt*tmp;
   Ar*ns=An();
-  WH(!Pstop(parser)){if(!ns->data&&(tmp=Plook(parser,0))&&tmp->tag==T_PUNCT&&strcmp(tmp->text,":")==0&&(Plook(parser,1))){Peat(parser);R Nn1(N_FUN,PPexpr(parser));}
+  WH(!Pstop(parser)){if(!ns->data&&(tmp=Plook(parser,0))&&tmp->tag==T_PUNCT&&strcmp(tmp->text,":")==0){Peat(parser);
+      Nt*r=PPexpr(parser);
+      if(!r)r=Nnl(parser->st->nil);R Nn1(N_FUN,r);}
     Nt*n=PPnoun(parser,F);
     if(!ns->data&&n->tag==N_LITERAL&&n->v->tag==SYM&&(tmp=Plook(parser,0))&&tmp->tag==T_PUNCT&&strcmp(tmp->text,":")==0){Peat(parser);
       B t=parser->bn;
@@ -2744,6 +2754,36 @@ cS HELP = "\\0\thelp on syntax\n"\
 "\\;\thelp on conjunctions\n"\
 "\\-:\thelp on inverses\n";
 cS VSTR=VER " " __DATE__;
+V jkexec(St*st,FILE*fd,B isrepl,S*s){Vt*v=N;
+  LOOP{Bt*buffer;
+    C line[256];
+    buffer=Bnew();
+    if(isrepl)putc('\t',stdout);
+    if(!fgets(line,SO(line),fd))BR;
+    if(isrepl){if(strcmp(line,"\\\\\n")==0)BR;
+      elif(strcmp(line,"\\\n")==0){printf("%s",HELP);CN;}
+      elif(strcmp(line,"\\0\n")==0){printf("%s",SHELP);CN;}
+      elif(strcmp(line,"\\+\n")==0){printf("%s",VHELP);CN;}
+      elif(strcmp(line,"\\a\n")==0){printf("%s",V2HELP);CN;}
+      elif(strcmp(line,"\\\"\n")==0){printf("%s",AHELP);CN;}
+      elif(strcmp(line,"\\;\n")==0){printf("%s",CHELP);CN;}
+      elif(strcmp(line,"\\-:\n")==0){printf("%s",IHELP);CN;}}
+    WH(strlen(line)>2&&strcmp(line+strlen(line)-3,"..\n")==0){line[strlen(line)-3]=0;
+      BappendS(buffer,line);
+      if(isrepl)putc('\t',stdout);
+      if(!fgets(line,SO(line),fd))R;}
+    BappendS(buffer,line);
+    *s=Bread(buffer);
+    v=Srun(st,*s);
+    FR(*s);*s=N;
+    if(isrepl&&v->tag!=NIL){Tset(st->env,"it",v);
+      S s=Vshow(v);
+      fputs(s,stdout);
+      FR(s);
+      if(isrepl)putc('\n',stdout);}}
+  if(!isrepl&&v&&v->tag!=NIL){S s=Vshow(v);
+    fputs(s,stdout);
+    FR(s);}}
 I main(I argc,S*argv){GC_INIT();
   GC_enable_incremental();
   guards=An();
@@ -2812,29 +2852,4 @@ I main(I argc,S*argv){GC_INIT();
   S s=N;
   if(Iin)setjmp(Icp);
   if(s){FR(s);s=N;}
-  LOOP{Bt*buffer;
-    C line[256];
-    buffer=Bnew();
-    if(Iin)putc('\t',stdout);
-    if(!fgets(line,SO(line),stdin))BR;
-    if(Iin){if(strcmp(line,"\\\\\n")==0)BR;
-      elif(strcmp(line,"\\\n")==0){printf("%s",HELP);CN;}
-      elif(strcmp(line,"\\0\n")==0){printf("%s",SHELP);CN;}
-      elif(strcmp(line,"\\+\n")==0){printf("%s",VHELP);CN;}
-      elif(strcmp(line,"\\a\n")==0){printf("%s",V2HELP);CN;}
-      elif(strcmp(line,"\\\"\n")==0){printf("%s",AHELP);CN;}
-      elif(strcmp(line,"\\;\n")==0){printf("%s",CHELP);CN;}
-      elif(strcmp(line,"\\-:\n")==0){printf("%s",IHELP);CN;}}
-    WH(strlen(line)>2&&strcmp(line+strlen(line)-3,"..\n")==0){line[strlen(line)-3]=0;
-      BappendS(buffer,line);
-      if(Iin)putc('\t',stdout);
-      if(!fgets(line,SO(line),stdin))R 0;}
-    BappendS(buffer,line);
-    s=Bread(buffer);
-    Vt*v=Srun(st,s);
-    FR(s);s=N;
-    if(v->tag!=NIL){Tset(st->env,"it",v);
-      S s=Vshow(v);
-      fputs(s,stdout);
-      FR(s);
-      if(Iin)putc('\n',stdout);}}}
+  jkexec(st,stdin,Iin,&s);}
