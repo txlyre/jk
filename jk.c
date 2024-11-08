@@ -2650,6 +2650,7 @@ cS VHELP =\
 cS V2HELP =\
 "p. monadic print         print x" "\n"\
 "P. monadic println       print x and a \\n" "\n"\
+"c. monadic putch         print char x" "\n"\
 "s. monadic selfref1      monadic reference to current function or rhs of bind" "\n"\
 "s. dyadic  selfref2      dyadic reference to current function or rhs of bind" "\n"\
 "F. monadic read          read file (x=0 to read stdin)" "\n"\
@@ -2665,6 +2666,7 @@ cS V2HELP =\
 "E. monadic exit          exit with exit code" "\n"\
 "L. dyadic  tackleft      prepend x to y" "\n"\
 "R. dyadic  tackright     append x to y" "\n"\
+"v. monadic value         get value of var x (udf if not defined)" "\n"\
 "";
 cS AHELP =\
 "f\"         each          >\"1 2 3 yields 2 3 4" "\n"\
