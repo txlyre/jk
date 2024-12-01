@@ -2874,7 +2874,6 @@ I main(I argc,S*argv){GC_INIT();
     WH(*s)Ap(arg,CHARS[*s++]);
     Ap(args,Vna(arg));}
   Tset(st->env,"args",Vna(args));
-  Srun(st,"lines:((A@10)=)/:");
   if(Iin)printf("jk\t\\\\ to exit  \\ for help\n");
   S s=N;
   if(Iin)setjmp(Icp);
