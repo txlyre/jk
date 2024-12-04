@@ -1,1 +1,1 @@
-cc -lm -ldl -lgc -lffi jk.c -o jk
+cc -lm -ldl -lpcre -lgc -lffi jk.c -o jk
