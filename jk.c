@@ -1,67 +1,603 @@
-/* jk intepreter, by @txlyre,www:txlyre.website, in the public domain */
-#define VER "0.1alep"
-#include<ctype.h>
-#include<dlfcn.h>
-#include<errno.h>
-#include<ffi.h>
-#include<pcre.h>
-#include<gc.h>
-#include<limits.h>
-#include<math.h>
-#include<setjmp.h>
-#include<stdbool.h>
-#include<stdint.h>
-#include<stdio.h>
-#include<stdlib.h>
-#include<string.h>
-#include<sys/wait.h>
-#include<time.h>
-#include<unistd.h>
-#define R return
-#define BR break
-#define CN continue
-#define WH while
-#define SW switch
-#define CS case
-#define T true
-#define F false
-#define N NULL
-#define LOOP for(;;)
-#define elif else if
-#define FR(p) GC_FREE(p)
-#define xt ((x)->tag)
-#define yt ((y)->tag)
-#define xa ((x)->val.array)
-#define ya ((y)->val.array)
-#define xad ((x)->val.array->data)
-#define yad ((y)->val.array->data)
-#define xal ((x)->val.array->length)
-#define yal ((y)->val.array->length)
-#define xn ((x)->val.number)
-#define yn ((y)->val.number)
-#define vn ((v)->val.number)
-#define xV ((x)->val.verb)
-#define yV ((y)->val.verb)
-#define xY ((x)->val.symbol)
-#define yY ((y)->val.symbol)
-#define Vnc(c) (CHARS[(unsigned char)(c)])
-typedef uint32_t U32;
-typedef uint64_t U64;
-typedef double D;
-typedef unsigned char UC;
-typedef char C;
-typedef char *S;
-typedef ssize_t SZ;
-typedef size_t Z;
-typedef bool B;
-typedef unsigned int UI;
-typedef int I;
-typedef void *P;
-typedef void V;
-typedef const char *cS;
-typedef const void *cP;
-#define SO(t) (sizeof(t))
-#define AE(x)(SO(x)/SO((x)[0]))
+#include <ctype.h>
+#include <limits.h>
+#include <math.h>
+#include <setjmp.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include <sys/wait.h>
+#include <errno.h>
+#include <gc.h>
+#include "version.h"
+/* HEAD HEAD */
+jmp_buf interactive_checkpoint;
+bool is_interactive;
+
+void *malloc_checked(size_t size) {
+  void *p;
+  if (!(p = GC_MALLOC(size)))
+    abort();
+
+  return p;
+}
+
+void *malloc_checked_atomic(size_t size) {
+  void *p;
+  if (!(p = GC_malloc_atomic(size)))
+    abort();
+
+  memset(p, 0, size);
+
+  return p;
+}
+
+void *malloc_checked_uncollectable(size_t size) {
+  void *p;
+  if (!(p = GC_malloc_uncollectable(size)))
+    abort();
+
+  memset(p, 0, size);
+
+  return p;
+}
+
+void *realloc_checked(void *p, size_t size) {
+  if (!(p = GC_REALLOC(p, size)))
+    abort();
+
+  return p;
+}
+
+char *strdup_checked(char *s) {
+  char *p = GC_strdup(s);
+
+  if (!p)
+    abort();
+
+  return p;
+}
+
+typedef struct _list_t list_t;
+
+struct _list_t {
+  void *value;
+  list_t *next;
+};
+
+list_t *list_new(void) {
+  list_t *list = malloc_checked(sizeof(list_t));
+  list->value = NULL;
+  list->next = NULL;
+
+  return list;
+}
+
+bool list_empty(list_t *list) {
+  return (!(list)->value);
+}
+
+size_t list_length(list_t *list) {
+  size_t length = 0;
+
+  if (list_empty(list))
+    return length;
+
+  do {
+    list = list->next, length++;
+  } while (list);
+
+  return length;
+}
+
+void *list_index(list_t *list, ssize_t index) {
+  size_t length;
+
+  if (list_empty(list))
+    return NULL;
+
+  if (index == 0)
+    return list->value;
+
+  length = list_length(list);
+
+  if (index < 0)
+    index += ((ssize_t)length);
+
+  if (index < 0 || index >= length)
+    return NULL;
+
+  for (size_t i = 0; i < ((size_t)index); i++)
+    list = list->next;
+
+  return list->value;
+}
+
+list_t *list_push(list_t *list, void *value) {
+  list_t *head = list;
+
+  if (list_empty(list)) {
+    list->value = value;
+
+    return head;
+  }
+
+  while (list->next)
+    list = list->next;
+
+  list = list->next = list_new();
+  list->value = value;
+
+  return head;
+}
+
+list_t *list_copy(list_t *l) {
+  list_t *r = list_new();
+
+  if (!list_empty(l))
+    while (l) {
+      list_push(r, l->value);
+
+      l = l->next;
+    }
+
+  return r;
+}
+
+void *list_pop(list_t *list) {
+  if (list_empty(list))
+    return NULL;
+
+  if (!list->next) {
+    void *value = list->value;
+    list->value = NULL;
+
+    return value;
+  }
+
+  list_t *head = list;
+
+  while (list) {
+    if (!list->next) {
+      void *value = list->value;
+      list->value = NULL;
+      head->next = NULL;
+
+      return value;
+    }
+
+    head = list;
+    list = list->next;
+  }
+
+  return NULL;
+}
+
+void *list_set(list_t *list, ssize_t index, void *value) {
+  size_t length = list_length(list);
+
+  if (index < 0)
+    index += ((ssize_t)length);
+
+  if (index == ((ssize_t)length)) {
+    list_push(list, value);
+
+    return value;
+  }
+
+  if (index < 0 || index >= length)
+    return NULL;
+
+  for (size_t i = 0; i < ((size_t)index); i++)
+    list = list->next;
+
+  list->value = value;
+
+  return value;
+}
+
+list_t *list_insert(list_t **list, ssize_t index, void *value) {
+  list_t *head = *list;
+
+  if (index == -1)
+    return list_push(head, value);
+
+  size_t length = list_length(head);
+
+  if (index < 0)
+    index += (ssize_t)length;
+
+  if (index < 0 || index > length)
+    return NULL;
+
+  if (index == -1)
+    return list_push(head, value);
+
+  if (index == 0) {
+    if (list_empty(head))
+      return list_push(head, value);
+
+    list_t *temp = list_new();
+    temp->value = value;
+    temp->next = head;
+
+    *list = temp;
+
+    return temp;
+  }
+
+  list_t *temp0 = *list;
+  for (size_t i = 0; i < ((size_t)index) - 1; i++)
+    temp0 = temp0->next;
+
+  list_t *temp = temp0->next;
+
+  temp0->next = list_new();
+  temp0->next->value = value;
+  temp0->next->next = temp;
+
+  return head;
+}
+
+list_t *list_delete(list_t **list, ssize_t index) {
+  list_t *head = *list;
+
+  if (list_empty(head))
+    return NULL;
+
+  size_t length = list_length(head);
+
+  if (index < 0)
+    index += (ssize_t)length;
+
+  if (index < 0 || index >= length)
+    return NULL;
+
+  if (index == 0) {
+    head->value = NULL;
+
+    if (!head->next)
+      return head;
+
+    *list = head->next;
+
+    return *list;
+  }
+
+  list_t *temp0 = *list;
+  for (size_t i = 0; i < ((size_t)index) - 1; i++)
+    temp0 = temp0->next;
+
+  list_t *temp = temp0->next;
+  temp->value = NULL;
+  temp0->next = temp->next;
+
+  return head;
+}
+
+list_t *list_sort(list_t *list, bool (*cmp)(void *, void *)) {
+  size_t l = list_length(list);
+
+  bool s;
+
+  for (size_t i = 0; i < l; i++) {
+    list_t *t = list;
+    list_t *p = list;
+
+    s = false;
+
+    while (t->next) {
+      list_t *n = t->next;
+
+      if (cmp(t->value, n->value)) {
+        s = true;
+
+        if (t == list) {
+          t->next = n->next;
+          n->next = t;
+          p = n;
+          list = p;
+        } else {
+          t->next = n->next;
+          n->next = t;
+          p->next = n;
+          p = n;
+        }
+
+        continue;
+      }
+
+      p = t;
+      t = t->next;
+    }
+
+    if (!s)
+      break;
+  }
+
+  return list;
+}
+
+typedef struct {
+  char *str;
+
+  size_t used;
+  size_t allocated;
+} buffer_t;
+
+buffer_t *buffer_new(void) {
+  buffer_t *buf = malloc_checked(sizeof(buffer_t));
+
+  buf->str = NULL;
+  buf->used = buf->allocated = 0;
+
+  return buf;
+}
+
+void buffer_append(buffer_t *buf, char c) {
+  buf->used++;
+
+  if (buf->used > buf->allocated) {
+    buf->allocated++;
+
+    buf->str = realloc_checked(buf->str, sizeof(char) * buf->allocated);
+  }
+
+  buf->str[buf->used - 1] = c;
+}
+
+char *buffer_read(buffer_t *buf) {
+  if (buf->used == 0 || buf->str[buf->used - 1])
+    buffer_append(buf, 0);
+
+  char *str = buf->str;
+
+  GC_FREE(buf);
+
+  return str;
+}
+
+void buffer_append_str(buffer_t *buf, char *s) {
+  while (*s)
+    buffer_append(buf, *s++);
+}
+
+typedef struct {
+  enum token_tag_t { T_PUNCT, T_LPAR, T_RPAR, T_NAME, T_NUMBER, T_QUOTE } tag;
+
+  char *text;
+} token_t;
+
+typedef struct {
+  char *source;
+  size_t len;
+  size_t pos;
+
+  list_t *tokens;
+} lexer_t;
+
+lexer_t *lexer_new(void) {
+  lexer_t *lexer = malloc_checked(sizeof(lexer_t));
+
+  return lexer;
+}
+
+char lexer_lookahead(lexer_t *lexer, size_t offset) {
+  size_t pos = lexer->pos + offset;
+
+  if (pos >= lexer->len)
+    return 0;
+
+  return lexer->source[pos];
+}
+
+char lexer_eat(lexer_t *lexer) {
+  if (lexer->pos >= lexer->len)
+    return 0;
+
+  return lexer->source[lexer->pos++];
+}
+
+void lexer_push_token(lexer_t *lexer, enum token_tag_t tag, char *text) {
+  token_t *token = malloc_checked(sizeof(token_t));
+  token->tag = tag;
+  token->text = text;
+
+  list_push(lexer->tokens, token);
+}
+
+list_t *guards;
+
+jmp_buf *guard() {
+  jmp_buf *lb = malloc_checked_atomic(sizeof(jmp_buf));
+
+  list_push(guards, lb);
+
+  return lb;
+}
+
+jmp_buf *guarding() {
+  return list_index(guards, -1);
+}
+
+void unguard() {
+  jmp_buf *lb = list_pop(guards);
+
+  GC_FREE(lb);
+}
+
+void fatal(char *s) {
+  jmp_buf *lb;
+  if ((lb = guarding()))
+    longjmp(*lb, 1);
+
+  fprintf(stderr, "|%s error\n", s);
+
+  if (is_interactive)
+    longjmp(interactive_checkpoint, 1);
+
+  exit(1);
+}
+
+void lexer_error(lexer_t *lexer, char *s) { fatal(s); }
+
+void lexer_lex_number(lexer_t *lexer, bool is_negative) {
+  buffer_t *buf = buffer_new();
+
+  if (is_negative)
+    buffer_append(buf, '-');
+
+  if (lexer_lookahead(lexer, 0) == '.') {
+    buffer_append(buf, lexer_eat(lexer));
+
+    if (!(isdigit(lexer_lookahead(lexer, 0))))
+      lexer_error(lexer, "trailing-dot");
+  }
+
+  do {
+    buffer_append(buf, lexer_eat(lexer));
+  } while (isdigit(lexer_lookahead(lexer, 0)));
+
+  if (lexer_lookahead(lexer, 0) == '.') {
+    buffer_append(buf, lexer_eat(lexer));
+
+    if (!(isdigit(lexer_lookahead(lexer, 0))))
+      lexer_error(lexer, "trailing-dot");
+
+    do {
+      buffer_append(buf, lexer_eat(lexer));
+    } while (isdigit(lexer_lookahead(lexer, 0)));
+  }
+
+  lexer_push_token(lexer, T_NUMBER, buffer_read(buf));
+}
+
+void lexer_lex(lexer_t *lexer, char *s) {
+  lexer->source = s;
+  lexer->len = strlen(s);
+  lexer->pos = 0;
+
+  lexer->tokens = list_new();
+
+  while (lexer->pos < lexer->len) {
+    char c = lexer_lookahead(lexer, 0);
+
+    if (c == '/' && list_empty(lexer->tokens))
+      break;
+
+    if (isspace(c)) {
+      lexer_eat(lexer);
+
+      if (lexer_lookahead(lexer, 0) == '/')
+        break;
+    } else if (isdigit(c) || c == '.') {
+      lexer_lex_number(lexer, false);
+    } else if (isalpha(c)) {
+      buffer_t *buf = buffer_new();
+
+      do {
+        buffer_append(buf, lexer_eat(lexer));
+      } while (isalpha(lexer_lookahead(lexer, 0)));
+
+      if (buf->used == 1 && lexer_lookahead(lexer, 0) == '.') {
+        buffer_append(buf, lexer_eat(lexer));
+
+        lexer_push_token(lexer, T_PUNCT, buffer_read(buf));
+      } else
+        lexer_push_token(lexer, T_NAME, buffer_read(buf));
+    } else if (c == '(' || c == ')') {
+      lexer_eat(lexer);
+      lexer_push_token(lexer, c == '(' ? T_LPAR : T_RPAR, NULL);
+    } else if (c == '\'') {
+      buffer_t *buf = buffer_new();
+
+      lexer_eat(lexer);
+
+      for (;;) {
+        if (lexer->pos >= lexer->len)
+          lexer_error(lexer, "unmatched-quote");
+
+        if (lexer_lookahead(lexer, 0) == '\'') {
+          if (lexer_lookahead(lexer, 1) == '\'') {
+            buffer_append(buf, lexer_eat(lexer));
+            lexer_eat(lexer);
+
+            continue;
+          }
+
+          lexer_eat(lexer);
+
+          break;
+        }
+
+        buffer_append(buf, lexer_eat(lexer));
+      }
+
+      lexer_push_token(lexer, T_QUOTE, buffer_read(buf));
+    } else if (ispunct(c)) {
+      char buf[3];
+      buf[0] = lexer_eat(lexer);
+      buf[1] = 0;
+
+      if (lexer_lookahead(lexer, 0) == '.' ||
+          lexer_lookahead(lexer, 0) == ':') {
+        buf[1] = lexer_eat(lexer);
+        buf[2] = 0;
+      }
+
+      if (strcmp(buf, "-") == 0 && isdigit(lexer_lookahead(lexer, 0))) {
+        lexer_lex_number(lexer, true);
+
+        continue;
+      }
+
+      lexer_push_token(lexer, T_PUNCT, strdup_checked(buf));
+    } else
+      lexer_error(lexer, "lex");
+  }
+}
+
+typedef struct _table_t table_t;
+typedef struct _table_entry_t table_entry_t;
+
+struct _table_entry_t {
+  char *key;
+  void *value;
+
+  bool is_deleted;
+};
+
+struct _table_t {
+  table_entry_t *entries;
+
+  size_t used;
+  size_t capacity;
+};
+
+#define TABLE_MIN_SIZE 32
+
+table_t *table_new(void) {
+  table_t *table = malloc_checked(sizeof(table_t));
+  table->used = 0;
+
+  table->capacity = TABLE_MIN_SIZE;
+  table->entries = malloc_checked(table->capacity * sizeof(table_entry_t));
+
+  return table;
+}
+
+size_t table_length(table_t *table) {
+  return table->used;
+}
+
+bool table_empty(table_t *table) {
+  return table->used == 0;
+}
+
+static uint64_t MM86128(void *key, const int len, uint32_t seed) {
 #define ROTL32(x, r) ((x << r) | (x >> (32 - r)))
 #define FMIX32(h)                                                              \
   h ^= h >> 16;                                                                \
@@ -69,2900 +605,6026 @@ typedef const void *cP;
   h ^= h >> 13;                                                                \
   h *= 0xc2b2ae35;                                                             \
   h ^= h >> 16;
-#define TABLE_MIN_SIZE 32
-#define CV(s) (Srun(st,s)->val.verb)
-jmp_buf Icp;
-B Iin;
-P ma(Z size){P p;
-  if(!(p=GC_MALLOC(size)))abort();
-  memset(p,0,size);R p;}
-P maa(Z size){P p;
-  if(!(p=GC_malloc_atomic(size)))abort();
-  memset(p,0,size);R p;}
-P mau(Z size){P p;
-  if(!(p=GC_malloc_uncollectable(size)))abort();
-  memset(p,0,size);R p;}
-P mrea(P p,Z size){if(!(p=GC_REALLOC(p,size)))abort();R p;}
-S sdup(S s){S p=GC_strdup(s);
-  if(!p)abort();R p;}
-typedef struct{P*data;
-  Z length;}Ar;
-Ar*An(void){Ar*arr=ma(SO(Ar));
-  arr->data=N;
-  arr->length=0;R arr;}
-Ar*Ank(Z k){Ar*arr=ma(SO(Ar));
-  arr->data=ma(k*SO(P ));
-  arr->length=k;R arr;}
-Ar*Ac(Ar*l){Ar*arr=Ank(l->length);
-  for(Z i=0;i<l->length;i++)arr->data[i]=l->data[i];R arr;}
-V Ap(Ar*l,P v){Z i=l->length++;
-  l->data=mrea(l->data,l->length*SO(P ));
-  l->data[i]=v;}
-P AP(Ar*l){if(!l->data)R N;
-  Z i=--l->length;
-  P v=l->data[i];
-  l->data[i]=N;
-  if(!l->length){FR(l->data);
-    l->data=N;}else l->data=mrea(l->data,l->length*SO(P ));R v;}
-P Ai(Ar*l,SZ index){if(!l->data)R N;
-  if(index<0)index+=((SZ)l->length);
-  if(index<0||index>=l->length)R N;R l->data[index];}
-V As(Ar*l,SZ index,P v){if(!l->data)R;
-  if(index<0)index+=((SZ)l->length);
-  if(index<0||index>=l->length)R;
-  l->data[index]=v;}
-typedef struct{S str;
-  Z size;}Bt;
-Bt*Bnew(void){Bt*buf=ma(SO(Bt));
-  buf->str=N;
-  buf->size=0;R buf;}
-V Bappend(Bt*buf,C c){buf->size++;
-  P p=maa(SO(char)*buf->size);
-  if(buf->str){memcpy(p,buf->str,buf->size-1);
-    FR(buf->str);}
-  buf->str=p;
-  buf->str[buf->size-1]=c;}
-S Bread(Bt*buf){if(buf->size==0||buf->str[buf->size-1])Bappend(buf,0);
-  S str=buf->str;
-  FR(buf);R str;}
-V BappendS(Bt*buf,S s){for(Z i=0;i<strlen(s);i++)Bappend(buf,s[i]);}
-typedef struct{enum Tkt{T_PUNCT,T_LPAR,T_RPAR,T_NAME,T_NUM,T_BNUM,T_QUOTE}tag;
-  S text;}Tkt;
-typedef struct{S source;
-  Z len;
-  Z pos;
-  Ar*tokens;}Lt;
-Lt*Lnew(void){Lt*lexer=ma(SO(Lt));R lexer;}
-C Llook(Lt*lexer,Z offset){Z pos=lexer->pos+offset;
-  if(pos>=lexer->len)R 0;R lexer->source[pos];}
-C Leat(Lt*lexer){if(lexer->pos>=lexer->len)R 0;R lexer->source[lexer->pos++];}
-V LpT(Lt*lexer,enum Tkt tag,S text){Tkt*token=ma(SO(Tkt));
-  token->tag=tag;
-  token->text=text;
-  Ap(lexer->tokens,token);}
-Ar*guards;
-jmp_buf*guard(){jmp_buf*lb=maa(SO(jmp_buf));
-  Ap(guards,lb);R lb;}
-jmp_buf*guarding(){R Ai(guards,-1);}
-V unguard(){jmp_buf*lb=AP(guards);
-  FR(lb);}
-V fatal(S s){jmp_buf*lb;
-  if((lb=guarding()))longjmp(*lb,1);
-  fprintf(stderr,"|%s error\n",s);
-  if(Iin)longjmp(Icp,1);
-  exit(1);}
-V Lerror(Lt*lexer,S s){fatal(s);}
-V Llnum(Lt*lexer,B is_negative){Bt*buf=Bnew();
-  if(is_negative)Bappend(buf,'-');
-  if(Llook(lexer,0)=='.'){Bappend(buf,Leat(lexer));
-    if(!(isdigit(Llook(lexer,0))))Lerror(lexer,"trailing-dot");}
-  do{Bappend(buf,Leat(lexer));
-    if(Llook(lexer,0)=='`'&&isdigit(Llook(lexer,1)))Leat(lexer);}WH(isdigit(Llook(lexer,0)));
-  if(Llook(lexer,0)=='.'){Bappend(buf,Leat(lexer));
-    if(!(isdigit(Llook(lexer,0))))Lerror(lexer,"trailing-dot");
-    do{Bappend(buf,Leat(lexer));}WH(isdigit(Llook(lexer,0)));}
-  LpT(lexer,T_NUM,Bread(buf));}
-V Llex(Lt*lexer,S s){lexer->source=s;
-  lexer->len=strlen(s);
-  lexer->pos=0;
-  lexer->tokens=An();
-  WH(lexer->pos<lexer->len){C c=Llook(lexer,0);
-    if(c=='/'&&!lexer->tokens->data)BR;
-    if(isspace(c)){Leat(lexer);
-      if(Llook(lexer,0)=='/')BR;}elif(c=='0'&&(Llook(lexer,1)=='x'||Llook(lexer,1)=='b'||Llook(lexer,1)=='o')){Leat(lexer);
-      Bt*buf=Bnew();
-      C b=Leat(lexer);
-      Bappend(buf,b);
-      cS base=b=='x' ?"0123456789abcdefABCDEF"
-                       :b=='b'?"01"
-                                  :"01234567";
-      WH(strchr(base,Llook(lexer,0))!=N)Bappend(buf,Leat(lexer));
-      LpT(lexer,T_BNUM,Bread(buf));}elif(isdigit(c)||c=='.'){Llnum(lexer,F);}elif(isalpha(c)){Bt*buf=Bnew();
-      do{Bappend(buf,Leat(lexer));}WH(isalpha(Llook(lexer,0)));
-      if(buf->size==1&&Llook(lexer,0)=='.'){Bappend(buf,Leat(lexer));
-        LpT(lexer,T_PUNCT,Bread(buf));}else LpT(lexer,T_NAME,Bread(buf));}elif(c=='('||c==')'){Leat(lexer);
-      LpT(lexer,c=='('?T_LPAR:T_RPAR,N);}elif(c=='\''){Bt*buf=Bnew();
-      Leat(lexer);
-      LOOP{if(lexer->pos>=lexer->len)Lerror(lexer,"unmatched-quote");
-        if(Llook(lexer,0)=='\''){if(Llook(lexer,1)=='\''){Bappend(buf,Leat(lexer));
-            Leat(lexer);CN;}
-          Leat(lexer);BR;}
-        Bappend(buf,Leat(lexer));}
-      LpT(lexer,T_QUOTE,Bread(buf));}elif(ispunct(c)){C buf[3];
-      buf[0]=Leat(lexer);
-      buf[1]=0;
-      if(Llook(lexer,0)=='.'||Llook(lexer,0)==':'){buf[1]=Leat(lexer);
-        buf[2]=0;}
-      if(strcmp(buf,"-")==0&&isdigit(Llook(lexer,0))){Llnum(lexer,T);CN;}
-      LpT(lexer,T_PUNCT,sdup(buf));}else Lerror(lexer,"lex");}}
-typedef struct _Tt Tt;
-typedef struct _Tentry_t Tentry_t;
-struct _Tentry_t{S key;
-  P value;
-  B is_deleted;};
-struct _Tt{Tentry_t*entries;
-  Z used;
-  Z capacity;};
-Tt*Tnew(void){Tt*table=ma(SO(Tt));
-  table->used=0;
-  table->capacity=TABLE_MIN_SIZE;
-  table->entries=ma(table->capacity*SO(Tentry_t));R table;}
-Z Tlength(Tt*table){R table->used;}
-B Tempty(Tt*table){R table->used==0;}
-static U64 MM86128(P key,const I len,U32 seed){const uint8_t*data=(const uint8_t*)key;
-  const I nblocks=len/16;
-  U32 h1=seed;
-  U32 h2=seed;
-  U32 h3=seed;
-  U32 h4=seed;
-  U32 c1=0x239b961b;
-  U32 c2=0xab0e9789;
-  U32 c3=0x38b34ae5;
-  U32 c4=0xa1e38b93;
-  const uint32_t*blocks=(const uint32_t*)(data+nblocks*16);
-  for(I i=-nblocks;i;i++){U32 k1=blocks[i*4+0];
-    U32 k2=blocks[i*4+1];
-    U32 k3=blocks[i*4+2];
-    U32 k4=blocks[i*4+3];
-    k1*=c1;
-    k1=ROTL32(k1,15);
-    k1*=c2;
-    h1^=k1;
-    h1=ROTL32(h1,19);
-    h1+=h2;
-    h1=h1*5+0x561ccd1b;
-    k2*=c2;
-    k2=ROTL32(k2,16);
-    k2*=c3;
-    h2^=k2;
-    h2=ROTL32(h2,17);
-    h2+=h3;
-    h2=h2*5+0x0bcaa747;
-    k3*=c3;
-    k3=ROTL32(k3,17);
-    k3*=c4;
-    h3^=k3;
-    h3=ROTL32(h3,15);
-    h3+=h4;
-    h3=h3*5+0x96cd1c35;
-    k4*=c4;
-    k4=ROTL32(k4,18);
-    k4*=c1;
-    h4^=k4;
-    h4=ROTL32(h4,13);
-    h4+=h1;
-    h4=h4*5+0x32ac3b17;}
-  const uint8_t*tail=(const uint8_t*)(data+nblocks*16);
-  U32 k1=0;
-  U32 k2=0;
-  U32 k3=0;
-  U32 k4=0;
-  SW(len & 15){CS 15:k4^=tail[14]<<16;
-  CS 14:k4^=tail[13]<<8;
-  CS 13:k4^=tail[12]<<0;
-    k4*=c4;
-    k4=ROTL32(k4,18);
-    k4*=c1;
-    h4^=k4;
-  CS 12:k3^=tail[11]<<24;
-  CS 11:k3^=tail[10]<<16;
-  CS 10:k3^=tail[9]<<8;
-  CS 9:k3^=tail[8]<<0;
-    k3*=c3;
-    k3=ROTL32(k3,17);
-    k3*=c4;
-    h3^=k3;
-  CS 8:k2^=tail[7]<<24;
-  CS 7:k2^=tail[6]<<16;
-  CS 6:k2^=tail[5]<<8;
-  CS 5:k2^=tail[4]<<0;
-    k2*=c2;
-    k2=ROTL32(k2,16);
-    k2*=c3;
-    h2^=k2;
-  CS 4:k1^=tail[3]<<24;
-  CS 3:k1^=tail[2]<<16;
-  CS 2:k1^=tail[1]<<8;
-  CS 1:k1^=tail[0]<<0;
-    k1*=c1;
-    k1=ROTL32(k1,15);
-    k1*=c2;
-    h1^=k1;}
-  h1^=len;
-  h2^=len;
-  h3^=len;
-  h4^=len;
-  h1+=h2;
-  h1+=h3;
-  h1+=h4;
-  h2+=h1;
-  h3+=h1;
-  h4+=h1;
+  const uint8_t *data = (const uint8_t *)key;
+  const int nblocks = len / 16;
+  uint32_t h1 = seed;
+  uint32_t h2 = seed;
+  uint32_t h3 = seed;
+  uint32_t h4 = seed;
+  uint32_t c1 = 0x239b961b;
+  uint32_t c2 = 0xab0e9789;
+  uint32_t c3 = 0x38b34ae5;
+  uint32_t c4 = 0xa1e38b93;
+  const uint32_t *blocks = (const uint32_t *)(data + nblocks * 16);
+  for (int i = -nblocks; i; i++) {
+    uint32_t k1 = blocks[i * 4 + 0];
+    uint32_t k2 = blocks[i * 4 + 1];
+    uint32_t k3 = blocks[i * 4 + 2];
+    uint32_t k4 = blocks[i * 4 + 3];
+    k1 *= c1;
+    k1 = ROTL32(k1, 15);
+    k1 *= c2;
+    h1 ^= k1;
+    h1 = ROTL32(h1, 19);
+    h1 += h2;
+    h1 = h1 * 5 + 0x561ccd1b;
+    k2 *= c2;
+    k2 = ROTL32(k2, 16);
+    k2 *= c3;
+    h2 ^= k2;
+    h2 = ROTL32(h2, 17);
+    h2 += h3;
+    h2 = h2 * 5 + 0x0bcaa747;
+    k3 *= c3;
+    k3 = ROTL32(k3, 17);
+    k3 *= c4;
+    h3 ^= k3;
+    h3 = ROTL32(h3, 15);
+    h3 += h4;
+    h3 = h3 * 5 + 0x96cd1c35;
+    k4 *= c4;
+    k4 = ROTL32(k4, 18);
+    k4 *= c1;
+    h4 ^= k4;
+    h4 = ROTL32(h4, 13);
+    h4 += h1;
+    h4 = h4 * 5 + 0x32ac3b17;
+  }
+  const uint8_t *tail = (const uint8_t *)(data + nblocks * 16);
+  uint32_t k1 = 0;
+  uint32_t k2 = 0;
+  uint32_t k3 = 0;
+  uint32_t k4 = 0;
+  switch (len & 15) {
+  case 15:
+    k4 ^= tail[14] << 16;
+  case 14:
+    k4 ^= tail[13] << 8;
+  case 13:
+    k4 ^= tail[12] << 0;
+    k4 *= c4;
+    k4 = ROTL32(k4, 18);
+    k4 *= c1;
+    h4 ^= k4;
+  case 12:
+    k3 ^= tail[11] << 24;
+  case 11:
+    k3 ^= tail[10] << 16;
+  case 10:
+    k3 ^= tail[9] << 8;
+  case 9:
+    k3 ^= tail[8] << 0;
+    k3 *= c3;
+    k3 = ROTL32(k3, 17);
+    k3 *= c4;
+    h3 ^= k3;
+  case 8:
+    k2 ^= tail[7] << 24;
+  case 7:
+    k2 ^= tail[6] << 16;
+  case 6:
+    k2 ^= tail[5] << 8;
+  case 5:
+    k2 ^= tail[4] << 0;
+    k2 *= c2;
+    k2 = ROTL32(k2, 16);
+    k2 *= c3;
+    h2 ^= k2;
+  case 4:
+    k1 ^= tail[3] << 24;
+  case 3:
+    k1 ^= tail[2] << 16;
+  case 2:
+    k1 ^= tail[1] << 8;
+  case 1:
+    k1 ^= tail[0] << 0;
+    k1 *= c1;
+    k1 = ROTL32(k1, 15);
+    k1 *= c2;
+    h1 ^= k1;
+  }
+  h1 ^= len;
+  h2 ^= len;
+  h3 ^= len;
+  h4 ^= len;
+  h1 += h2;
+  h1 += h3;
+  h1 += h4;
+  h2 += h1;
+  h3 += h1;
+  h4 += h1;
   FMIX32(h1);
   FMIX32(h2);
   FMIX32(h3);
   FMIX32(h4);
-  h1+=h2;
-  h1+=h3;
-  h1+=h4;
-  h2+=h1;
-  h3+=h1;
-  h4+=h1;R(((U64)h2)<<32)| h1;}
-static U32 HASH_SEED=0;
-P Tget(Tt*table,S key){if(Tempty(table))R N;
-  U64 hash=MM86128(key,strlen(key),HASH_SEED);
-  Z index=hash%table->capacity;
-  Z i=index;
-  WH(table->entries[i].key){if(!table->entries[i].is_deleted&&strcmp(table->entries[i].key,key)==0)R table->entries[i].value;
+  h1 += h2;
+  h1 += h3;
+  h1 += h4;
+  h2 += h1;
+  h3 += h1;
+  h4 += h1;
+  return (((uint64_t)h2) << 32) | h1;
+}
+
+static uint32_t HASH_SEED = 0;
+
+void *table_get(table_t *table, char *key) {
+  if (table_empty(table))
+    return NULL;
+
+  uint64_t hash = MM86128(key, strlen(key), HASH_SEED);
+  size_t index = hash % table->capacity;
+
+  size_t i = index;
+
+  while (table->entries[i].key) {
+    if (!table->entries[i].is_deleted &&
+        strcmp(table->entries[i].key, key) == 0)
+      return table->entries[i].value;
+
     i++;
-    if(i>=table->capacity)i=0;
-    if(i==index)BR;}
-  R N;}
-B Thas(Tt*table,S key){if(Tempty(table))R F;
-  U64 hash=MM86128(key,strlen(key),HASH_SEED);
-  Z index=hash%table->capacity;
-  Z i=index;
-  WH(table->entries[i].key){if(!table->entries[i].is_deleted&&strcmp(table->entries[i].key,key)==0)R T;
+
+    if (i >= table->capacity)
+      i = 0;
+
+    if (i == index)
+      break;
+  }
+
+  return NULL;
+}
+
+bool table_has(table_t *table, char *key) {
+  if (table_empty(table))
+    return false;
+
+  uint64_t hash = MM86128(key, strlen(key), HASH_SEED);
+  size_t index = hash % table->capacity;
+
+  size_t i = index;
+
+  while (table->entries[i].key) {
+    if (!table->entries[i].is_deleted &&
+        strcmp(table->entries[i].key, key) == 0)
+      return true;
+
     i++;
-    if(i>=table->capacity)i=0;
-    if(i==index)BR;}
-  R F;}
-static V Tentry_set(Tentry_t*entries,S key,P value,Z capacity,Z*used){U64 hash=MM86128(key,strlen(key),HASH_SEED);
-  Z index=hash%capacity;
-  Z i=index;
-  WH(entries[i].key){if(strcmp(entries[i].key,key)==0){entries[i].value=value;
-      if(entries[i].is_deleted){if(used)(*used)++;
-        entries[i].is_deleted=F;}
-      R;}elif(entries[i].is_deleted)BR;
+
+    if (i >= table->capacity)
+      i = 0;
+
+    if (i == index)
+      break;
+  }
+
+  return false;
+}
+
+static void table_entry_set(table_entry_t *entries, char *key, void *value,
+                            size_t capacity, size_t *used) {
+  uint64_t hash = MM86128(key, strlen(key), HASH_SEED);
+  size_t index = hash % capacity;
+
+  size_t i = index;
+
+  while (entries[i].key) {
+    if (strcmp(entries[i].key, key) == 0) {
+      entries[i].value = value;
+
+      if (entries[i].is_deleted) {
+        if (used)
+          (*used)++;
+
+        entries[i].is_deleted = false;
+      }
+
+      return;
+    } else if (entries[i].is_deleted)
+      break;
+
     i++;
-    if(i>=capacity)i=0;
-    if(i==index)BR;}
-  if(used)(*used)++;
-  entries[i].key=key;
-  entries[i].value=value;
-  entries[i].is_deleted=F;}
-Tt*Tset(Tt*table,S key,P value){if(table->used>=table->capacity){Z capacity=table->capacity+TABLE_MIN_SIZE;
-    Tentry_t*entries=ma(capacity*SO(Tentry_t));
-    for(Z i=0;i<table->capacity;i++){Tentry_t entry=table->entries[i];
-      if(entry.key&&!entry.is_deleted)Tentry_set(entries,entry.key,entry.value,capacity,N);}
-    FR(table->entries);
-    table->entries=entries;
-    table->capacity=capacity;}
-  Tentry_set(table->entries,key,value,table->capacity,&table->used);R table;}
-B Tdelete(Tt*table,S key){U64 hash=MM86128(key,strlen(key),HASH_SEED);
-  Z index=hash%table->capacity;
-  Z i=index;
-  WH(table->entries[i].key){if(!table->entries[i].is_deleted&&strcmp(table->entries[i].key,key)==0){table->entries[i].value=N;
-      table->entries[i].is_deleted=T;
-      table->used--;
-      if(table->capacity>TABLE_MIN_SIZE&&table->used<=table->capacity-TABLE_MIN_SIZE){Z capacity=table->capacity-TABLE_MIN_SIZE;
-        Tentry_t*entries=
-            ma(capacity*SO(Tentry_t));
-        for(Z i=0;i<table->capacity;i++){Tentry_t entry=table->entries[i];
-          if(entry.key&&!entry.is_deleted)Tentry_set(entries,entry.key,entry.value,capacity,N);}
-        FR(table->entries);
-        table->entries=entries;
-        table->capacity=capacity;}
-      R T;}
+
+    if (i >= capacity)
+      i = 0;
+
+    if (i == index)
+      break;
+  }
+
+  if (used)
+    (*used)++;
+
+  entries[i].key = key;
+  entries[i].value = value;
+  entries[i].is_deleted = false;
+}
+
+table_t *table_set(table_t *table, char *key, void *value) {
+  if (table->used >= table->capacity) {
+    size_t capacity = table->capacity + TABLE_MIN_SIZE;
+    table_entry_t *entries = malloc_checked(capacity * sizeof(table_entry_t));
+
+    for (size_t i = 0; i < table->capacity; i++) {
+      table_entry_t entry = table->entries[i];
+
+      if (entry.key && !entry.is_deleted)
+        table_entry_set(entries, entry.key, entry.value, capacity, NULL);
+    }
+
+    GC_FREE(table->entries);
+
+    table->entries = entries;
+    table->capacity = capacity;
+  }
+
+  table_entry_set(table->entries, key, value, table->capacity, &table->used);
+
+  return table;
+}
+
+typedef struct _value_t value_t;
+
+typedef struct _interpreter_t interpreter_t;
+
+typedef struct _verb_t verb_t;
+
+struct _interpreter_t {
+  table_t *env;
+
+  list_t *args;
+  list_t *selfrefs;
+
+  value_t *nil;
+  value_t *udf;
+  value_t *unit;
+
+  verb_t *at;
+};
+
+struct _verb_t {
+  char *name;
+
+  unsigned int rank[3];
+
+  list_t *bonds;
+  bool mark;
+  bool is_fun;
+
+  value_t *(*monad)(interpreter_t *, verb_t *, value_t *);
+  value_t *(*dyad)(interpreter_t *, verb_t *, value_t *, value_t *);
+};
+
+typedef struct {
+  char *name;
+
+  verb_t *(*adverb)(interpreter_t *, value_t *);
+  verb_t *(*conjunction)(interpreter_t *, value_t *, value_t *);
+} adverb_t;
+
+struct _value_t {
+  enum value_tag_t { ARRAY, VERB, SYMBOL, NUMBER, CHAR, NIL, UDF } tag;
+
+  union {
+    list_t *array;
+    verb_t *verb;
+    char *symbol;
+    double number;
+    unsigned char _char;
+  } val;
+};
+
+verb_t *verb_new() {
+  verb_t *verb = malloc_checked(sizeof(verb_t));
+
+  return verb;
+}
+
+value_t *value_new(enum value_tag_t tag) {
+  value_t *val;
+
+  if (tag > SYMBOL)
+    val = malloc_checked_atomic(sizeof(value_t));
+  else
+    val = malloc_checked(sizeof(value_t));
+
+  val->tag = tag;
+
+  return val;
+}
+
+value_t *value_new_const(enum value_tag_t tag) {
+  value_t *val = malloc_checked_uncollectable(sizeof(value_t));
+  val->tag = tag;
+
+  return val;
+}
+
+value_t *_UNIT;
+
+value_t *value_new_array(list_t *array) {
+  if (list_empty(array)) {
+    GC_FREE(array);
+
+    return _UNIT;
+  }
+
+  value_t *val = value_new(ARRAY);
+  val->val.array = array;
+
+  return val;
+}
+
+table_t *VCACHE;
+
+value_t *value_new_verb(verb_t *verb) {
+  value_t *val;
+  if ((val = table_get(VCACHE, verb->name)))
+    return val;
+
+  val = value_new(VERB);
+  val->val.verb = verb;
+
+  return val;
+}
+
+table_t *SCACHE;
+
+value_t *value_new_symbol(char *symbol) {
+  value_t *val;
+  if ((val = table_get(SCACHE, symbol)))
+    return val;
+
+  val = value_new_const(SYMBOL);
+  val->val.symbol = symbol;
+
+  table_set(SCACHE, symbol, val);
+
+  return val;
+}
+
+value_t *_NAN, *INF, *NINF;
+value_t *NNUMS[8];
+value_t *NUMS[256];
+value_t *CHARS[256];
+
+value_t *value_new_number(double number) {
+  if (isnan(number))
+    return _NAN;
+  else if (number == INFINITY)
+    return INF;
+  else if (number == -INFINITY)
+    return NINF;
+  else if (number >= 0 && number < 256 && number == (double)((size_t)number))
+    return NUMS[(size_t)number];
+  else if (number < 0 && number >= -8 &&
+           fabs(number) == (double)((size_t)fabs(number)))
+    return NNUMS[((size_t)fabs(number)) - 1];
+
+  value_t *val = value_new(NUMBER);
+  val->val.number = number;
+
+  return val;
+}
+
+value_t *value_new_char(unsigned char _char) { return CHARS[_char]; }
+
+bool value_equals(value_t *x, value_t *y) {
+  if (x->tag != y->tag)
+    return false;
+
+  switch (x->tag) {
+  case ARRAY: {
+    list_t *tx = x->val.array;
+    list_t *ty = y->val.array;
+
+    if (list_empty(tx) && list_empty(ty))
+      break;
+
+    if (list_empty(tx) && !list_empty(ty))
+      return false;
+
+    if (!list_empty(tx) && list_empty(ty))
+      return false;
+
+    while (tx) {
+      if (!ty)
+        return false;
+
+      if (!value_equals(tx->value, ty->value))
+        return false;
+
+      tx = tx->next;
+      ty = ty->next;
+    }
+
+    if (ty)
+      return false;
+  }
+
+  case VERB:
+    return strcmp(x->val.verb->name, x->val.verb->name) == 0;
+
+  case SYMBOL:
+    return strcmp(x->val.symbol, y->val.symbol) == 0;
+
+  case NUMBER:
+    if (isnan(x->val.number) && isnan(y->val.number))
+      break;
+
+    return x->val.number == y->val.number;
+
+  case CHAR:
+    return x == y;
+
+  case NIL:
+  case UDF:
+    break;
+  }
+
+  return true;
+}
+
+bool is_char_array(list_t *a) {
+  if (list_empty(a))
+    return false;
+
+  while (a) {
+    value_t *v = a->value;
+
+    if (v->tag != CHAR || !isprint(v->val._char))
+      return false;
+
+    a = a->next;
+  }
+
+  return true;
+}
+
+bool is_arrays_array(list_t *a) {
+  if (list_empty(a))
+    return false;
+
+  while (a) {
+    value_t *v = a->value;
+
+    if (v->tag != ARRAY)
+      return false;
+
+    a = a->next;
+  }
+
+  return true;
+}
+
+char *value_show(value_t *v);
+
+char *show_array(value_t *v) {
+  if (v->tag != ARRAY)
+    return value_show(v);
+
+  list_t *t = v->val.array;
+
+  if (list_empty(t))
+    return strdup_checked("()");
+
+  buffer_t *buf = buffer_new();
+
+  if (!t->next) {
+    buffer_append(buf, ',');
+
+    char *ts = value_show(t->value);
+
+    buffer_append_str(buf, ts);
+
+    GC_FREE(ts);
+
+    return buffer_read(buf);
+  }
+
+  if (is_char_array(t)) {
+    while (t) {
+      value_t *c = t->value;
+
+      buffer_append(buf, c->val._char);
+
+      t = t->next;
+    }
+
+    return buffer_read(buf);
+  }
+
+  if (!is_arrays_array(t)) {
+    while (t) {
+      char *ts = value_show(t->value);
+
+      buffer_append_str(buf, ts);
+
+      GC_FREE(ts);
+
+      t = t->next;
+
+      if (t)
+        buffer_append(buf, ' ');
+    }
+  } else {
+    unsigned int rwk = 0;
+    unsigned int rwl = list_length(t->value);
+
+    while (t) {
+      char *ts = show_array(t->value);
+
+      buffer_append_str(buf, ts);
+
+      GC_FREE(ts);
+
+      t = t->next;
+
+      if (t)
+        buffer_append(buf, ' ');
+
+      rwk++;
+
+      if (rwk >= rwl && t) {
+        rwk = 0;
+
+        buffer_append(buf, '\n');
+      }
+    }
+  }
+
+  return buffer_read(buf);
+}
+
+char *value_show(value_t *v) {
+  switch (v->tag) {
+  case ARRAY:
+    return show_array(v);
+
+  case VERB:
+    return strdup_checked(v->val.verb->name);
+
+  case SYMBOL:
+    return strdup_checked(v->val.symbol);
+
+  case NUMBER: {
+    char buf[128];
+
+    snprintf(buf, sizeof(buf), "%.15g", v->val.number);
+
+    return strdup_checked(buf);
+  }
+
+  case CHAR: {
+    if (!isprint(v->val._char)) {
+      char buf[16];
+
+      snprintf(buf, sizeof(buf), "4t.%d", v->val._char);
+
+      return strdup_checked(buf);
+    }
+
+    char buf[2];
+
+    buf[0] = v->val._char;
+    buf[1] = 0;
+
+    return strdup_checked(buf);
+  }
+
+  case NIL:
+    return strdup_checked("nil");
+
+  case UDF:
+    return strdup_checked("udf");
+  }
+
+  return strdup_checked("<?>");
+}
+
+double get_numeric(value_t *v) {
+  if (v->tag == CHAR)
+    return v->val._char;
+
+  return v->val.number;
+}
+
+bool value_is_truthy(value_t *x) {
+  switch (x->tag) {
+  case ARRAY:
+    return !list_empty(x->val.array);
+
+  case NUMBER:
+  case CHAR:
+    return get_numeric(x) != 0;
+
+  case NIL:
+  case UDF:
+    return false;
+
+  default:
+    return true;
+  }
+}
+
+verb_t *find_verb(char *s);
+
+interpreter_t *interpreter_new(void) {
+  interpreter_t *state = malloc_checked(sizeof(interpreter_t));
+  state->env = table_new();
+  state->args = list_new();
+  state->selfrefs = list_new();
+  state->nil = value_new(NIL);
+  state->udf = value_new(UDF);
+  state->unit = _UNIT;
+  state->at = find_verb("@");
+
+  return state;
+}
+
+void interpreter_error(interpreter_t *state, char *e) {
+  fprintf(stderr, "%s error\n", e);
+
+  exit(1);
+}
+
+value_t *each_rank(interpreter_t *state, verb_t *f, value_t *x, unsigned int d,
+                   unsigned int rm) {
+  if (!f->monad)
+    return state->udf;
+
+  if (d >= rm || x->tag != ARRAY) {
+    if (f->mark)
+      list_push(state->selfrefs, f);
+
+    value_t *r = f->monad(state, f, x);
+
+    if (f->mark)
+      list_pop(state->selfrefs);
+
+    return r;
+  }
+
+  list_t *t = x->val.array;
+  if (list_empty(t))
+    return x;
+
+  list_t *l = list_new();
+  while (t) {
+    list_push(l, each_rank(state, f, t->value, d + 1, rm));
+
+    t = t->next;
+  }
+
+  return value_new_array(l);
+}
+
+value_t *apply_monad(interpreter_t *state, value_t *f, value_t *x) {
+  if (f->tag != VERB)
+    return state->udf;
+
+  if (!f->val.verb->monad)
+    return state->udf;
+
+  return each_rank(state, f->val.verb, x, 0, f->val.verb->rank[0]);
+}
+
+value_t *together(interpreter_t *state, verb_t *f, value_t *x, value_t *y,
+                  unsigned int dl, unsigned int dr, unsigned int rl,
+                  unsigned int rr) {
+  if (!f->dyad)
+    return state->udf;
+
+  if (dl >= rl && dr >= rr) {
+    if (f->mark)
+      list_push(state->selfrefs, f);
+
+    value_t *r = f->dyad(state, f, x, y);
+
+    if (f->mark)
+      list_pop(state->selfrefs);
+
+    return r;
+  }
+
+  if (dl < rl && dr < rr && x->tag == ARRAY && y->tag == ARRAY) {
+    list_t *tx = x->val.array;
+    list_t *ty = y->val.array;
+
+    if (!tx->value || !ty->value)
+      return !tx->value ? x : y;
+
+    list_t *t = list_new();
+
+    while (tx) {
+      if (!ty)
+        break;
+
+      list_push(
+          t, together(state, f, tx->value, ty->value, dl + 1, dr + 1, rl, rr));
+
+      tx = tx->next;
+      ty = ty->next;
+    }
+
+    return value_new_array(t);
+  } else if ((x->tag != ARRAY || dl >= rl) && y->tag == ARRAY && dr < rr) {
+    list_t *ty = y->val.array;
+
+    if (!ty->value)
+      return y;
+
+    list_t *t = list_new();
+
+    while (ty) {
+      list_push(t, together(state, f, x, ty->value, dl, dr + 1, rl, rr));
+
+      ty = ty->next;
+    }
+
+    return value_new_array(t);
+  } else if ((y->tag != ARRAY || dr >= rr) && x->tag == ARRAY && dl < rl) {
+    list_t *tx = x->val.array;
+
+    if (!tx->value)
+      return x;
+
+    list_t *t = list_new();
+
+    while (tx) {
+      list_push(t, together(state, f, tx->value, y, dl + 1, dr, rl, rr));
+
+      tx = tx->next;
+    }
+
+    return value_new_array(t);
+  }
+
+  if (f->mark)
+    list_push(state->selfrefs, f);
+
+  value_t *r = f->dyad(state, f, x, y);
+
+  if (f->mark)
+    list_pop(state->selfrefs);
+
+  return r;
+}
+
+value_t *apply_dyad(interpreter_t *state, value_t *f, value_t *x, value_t *y) {
+  if (f->tag != VERB)
+    return state->nil;
+
+  return together(state, f->val.verb, x, y, 0, 0, f->val.verb->rank[1],
+                  f->val.verb->rank[2]);
+}
+
+typedef struct _node_t node_t;
+
+struct _node_t {
+  enum node_tag_t {
+    N_STRAND,
+    N_LITERAL,
+    N_INDEX1,
+    N_INDEX2,
+    N_FUN,
+    N_MONAD,
+    N_DYAD,
+    N_ADV,
+    N_CONJ,
+    N_PARTIAL_CONJ,
+    N_FORK,
+    N_HOOK,
+    N_BOND,
+    N_OVER,
+    N_BIND
+  } tag;
+
+  adverb_t *av;
+  value_t *v;
+  list_t *l;
+
+  node_t *a;
+  node_t *b;
+  node_t *c;
+};
+
+value_t *_fork_monad(interpreter_t *state, verb_t *self, value_t *x) {
+  verb_t *f = list_index(self->bonds, 0);
+  verb_t *g = list_index(self->bonds, 1);
+  verb_t *h = list_index(self->bonds, 2);
+
+  value_t *l = each_rank(state, f, x, 0, f->rank[0]);
+  value_t *r = each_rank(state, h, x, 0, f->rank[0]);
+
+  return together(state, g, l, r, 0, 0, g->rank[1], g->rank[2]);
+}
+
+value_t *_fork_dyad(interpreter_t *state, verb_t *self, value_t *x,
+                    value_t *y) {
+  verb_t *f = list_index(self->bonds, 0);
+  verb_t *g = list_index(self->bonds, 1);
+  verb_t *h = list_index(self->bonds, 2);
+
+  value_t *l = each_rank(state, f, x, 0, f->rank[0]);
+  value_t *r = each_rank(state, h, y, 0, f->rank[0]);
+
+  return together(state, g, l, r, 0, 0, g->rank[1], g->rank[2]);
+}
+
+value_t *_hook_monad(interpreter_t *state, verb_t *self, value_t *x) {
+  verb_t *f = list_index(self->bonds, 0);
+  verb_t *g = list_index(self->bonds, 1);
+
+  value_t *r = each_rank(state, g, x, 0, g->rank[0]);
+
+  return each_rank(state, f, r, 0, f->rank[0]);
+}
+
+value_t *_hook_dyad(interpreter_t *state, verb_t *self, value_t *x,
+                    value_t *y) {
+  verb_t *f = list_index(self->bonds, 0);
+  verb_t *g = list_index(self->bonds, 1);
+
+  value_t *r = together(state, g, x, y, 0, 0, g->rank[1], g->rank[2]);
+
+  return each_rank(state, f, r, 0, f->rank[0]);
+}
+
+value_t *_bond_monad(interpreter_t *state, verb_t *self, value_t *x) {
+  verb_t *f = list_index(self->bonds, 0);
+  value_t *g = list_index(self->bonds, 1);
+
+  return together(state, f, g, x, 0, 0, f->rank[1], f->rank[2]);
+}
+
+value_t *_bond_dyad(interpreter_t *state, verb_t *self, value_t *x,
+                    value_t *y) {
+  verb_t *f = list_index(self->bonds, 0);
+  value_t *g = list_index(self->bonds, 1);
+
+  value_t *r = together(state, f, x, y, 0, 0, f->rank[1], f->rank[2]);
+
+  return together(state, f, x, r, 0, 0, f->rank[1], f->rank[2]);
+}
+
+value_t *_over_monad(interpreter_t *state, verb_t *self, value_t *x) {
+  value_t *f = list_index(self->bonds, 0);
+  verb_t *g = list_index(self->bonds, 1);
+  verb_t *h = list_index(self->bonds, 2);
+
+  value_t *l = each_rank(state, h, x, 0, h->rank[0]);
+
+  return together(state, g, f, l, 0, 0, g->rank[1], g->rank[2]);
+}
+
+value_t *_over_dyad(interpreter_t *state, verb_t *self, value_t *x,
+                    value_t *y) {
+  value_t *f = list_index(self->bonds, 0);
+  verb_t *g = list_index(self->bonds, 1);
+  verb_t *h = list_index(self->bonds, 2);
+
+  value_t *l = together(state, h, x, y, 0, 0, h->rank[1], h->rank[2]);
+
+  return together(state, g, f, l, 0, 0, g->rank[1], g->rank[2]);
+}
+
+bool function_collect_args(node_t *node, unsigned int *argc) {
+  if (!node)
+    return false;
+
+  if (node->tag == N_LITERAL && node->v->tag == SYMBOL &&
+      strcmp(node->v->val.symbol, "y") == 0) {
+    *argc = 2;
+
+    return true;
+  } else if (node->tag == N_LITERAL && node->v->tag == SYMBOL &&
+             strcmp(node->v->val.symbol, "x") == 0) {
+    if (*argc < 2)
+      *argc = 1;
+  } else if (node->tag == N_MONAD || node->tag == N_CONJ ||
+             node->tag == N_HOOK || node->tag == N_BOND ||
+             node->tag == N_INDEX1) {
+    if (function_collect_args(node->a, argc))
+      return true;
+
+    if (function_collect_args(node->b, argc))
+      return true;
+  } else if (node->tag == N_DYAD || node->tag == N_FORK ||
+             node->tag == N_OVER || node->tag == N_INDEX2) {
+    if (function_collect_args(node->a, argc))
+      return true;
+
+    if (function_collect_args(node->b, argc))
+      return true;
+
+    if (function_collect_args(node->c, argc))
+      return true;
+  } else if (node->tag == N_ADV) {
+    if (function_collect_args(node->a, argc))
+      return true;
+  } else if (node->tag == N_STRAND) {
+    list_t *t = node->l;
+
+    while (t) {
+      if (function_collect_args(t->value, argc))
+        return true;
+
+      t = t->next;
+    }
+  }
+
+  return false;
+}
+
+value_t *interpreter_walk(interpreter_t *state, node_t *node);
+
+value_t *_const_monad(interpreter_t *state, verb_t *self, value_t *x) {
+  return self->bonds->value;
+}
+
+value_t *_const_dyad(interpreter_t *state, verb_t *self, value_t *x,
+                     value_t *y) {
+  return self->bonds->value;
+}
+
+value_t *_fun_monad(interpreter_t *state, verb_t *self, value_t *x) {
+  list_t *args = list_new();
+  list_push(args, x);
+  list_push(args, self);
+
+  list_push(state->args, args);
+
+  value_t *r = interpreter_walk(state, self->bonds->value);
+
+  list_pop(state->args);
+
+  GC_FREE(args);
+
+  return r;
+}
+
+value_t *_fun_dyad(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  list_t *args = list_new();
+  list_push(args, x);
+  list_push(args, y);
+  list_push(args, self);
+
+  list_push(state->args, args);
+
+  value_t *r = interpreter_walk(state, self->bonds->next->value);
+
+  list_pop(state->args);
+
+  GC_FREE(args);
+
+  return r;
+}
+
+value_t *_partial_conjunction(interpreter_t *state, verb_t *self, value_t *x) {
+  adverb_t *av = self->bonds->value;
+  value_t *a = self->bonds->next->value;
+
+  return value_new_verb(av->conjunction(state, a, x));
+}
+
+node_t *node_new1(enum node_tag_t tag, node_t *a);
+
+value_t *interpreter_walk(interpreter_t *state, node_t *node) {
+  if (!node)
+    return state->nil;
+
+  switch (node->tag) {
+  case N_STRAND: {
+    list_t *t = node->l;
+
+    while (t) {
+      t->value = interpreter_walk(state, t->value);
+
+      t = t->next;
+    }
+
+    return value_new_array(node->l);
+  }
+
+  case N_LITERAL: {
+    value_t *v = node->v;
+    value_t *t = NULL;
+
+    if (v->tag == SYMBOL) {
+      char *n = v->val.symbol;
+
+      if (!list_empty(state->args)) {
+        list_t *args = list_index(state->args, -1);
+        size_t argc = list_length(args) - 1;
+
+        if (argc == 2 && strcmp(n, "y") == 0)
+          return args->next->value;
+        else if (strcmp(n, "x") == 0)
+          return args->value;
+      }
+
+      if ((t = table_get(state->env, n)))
+        return t;
+    }
+
+    return v;
+  }
+
+  case N_INDEX1:
+    return together(state, state->at, interpreter_walk(state, node->a),
+                    interpreter_walk(state, node->b), 0, 0, state->at->rank[1],
+                    state->at->rank[2]);
+
+  case N_INDEX2:
+    return together(state, state->at,
+                    together(state, state->at, interpreter_walk(state, node->a),
+                             interpreter_walk(state, node->b), 0, 0,
+                             state->at->rank[1], state->at->rank[2]),
+                    interpreter_walk(state, node->c), 0, 0, state->at->rank[1],
+                    state->at->rank[2]);
+
+  case N_FUN: {
+    unsigned int argc = 0;
+
+    function_collect_args(node->a, &argc);
+
+    verb_t *nv = verb_new();
+
+    if (argc > 0)
+      nv->is_fun = true;
+
+    nv->bonds = list_new();
+
+    nv->name = strdup_checked(argc == 0 ? ":..." : argc == 1 ? ":x" : ":xy");
+
+    nv->rank[0] = 0;
+    nv->rank[1] = 0;
+    nv->rank[2] = 0;
+
+    if (argc == 0) {
+      list_push(nv->bonds, interpreter_walk(state, node->a));
+
+      nv->monad = _const_monad;
+      nv->dyad = _const_dyad;
+    } else if (argc == 1) {
+      list_push(nv->bonds, node->a);
+
+      nv->monad = _fun_monad;
+      nv->dyad = NULL;
+    } else {
+      nv->monad = NULL;
+      list_push(nv->bonds, state->udf);
+      list_push(nv->bonds, node->a);
+
+      nv->dyad = _fun_dyad;
+    }
+
+    return value_new_verb(nv);
+  }
+
+  case N_MONAD:
+    return apply_monad(state, interpreter_walk(state, node->a),
+                       interpreter_walk(state, node->b));
+
+  case N_DYAD:
+    return apply_dyad(state, interpreter_walk(state, node->a),
+                      interpreter_walk(state, node->b),
+                      interpreter_walk(state, node->c));
+
+  case N_ADV: {
+    value_t *v = interpreter_walk(state, node->a);
+
+    return value_new_verb(node->av->adverb(state, v));
+  }
+
+  case N_CONJ: {
+    value_t *v1 = interpreter_walk(state, node->a);
+    value_t *v2 = interpreter_walk(state, node->b);
+
+    return value_new_verb(node->av->conjunction(state, v1, v2));
+  }
+
+  case N_PARTIAL_CONJ: {
+    verb_t *nv = verb_new();
+
+    value_t *a = interpreter_walk(state, node->a);
+
+    char *r = value_show(a);
+
+    size_t l = strlen(r) + strlen(node->av->name) + 1;
+
+    nv->name = malloc_checked(l);
+    snprintf(nv->name, l, "%s%s", r, node->av->name);
+
+    GC_FREE(r);
+
+    nv->bonds = list_new();
+    list_push(nv->bonds, node->av);
+    list_push(nv->bonds, a);
+    nv->rank[0] = 0;
+    nv->rank[1] = 0;
+    nv->rank[2] = 0;
+    nv->monad = _partial_conjunction;
+    nv->dyad = NULL;
+
+    return value_new_verb(nv);
+  }
+
+  case N_FORK: {
+    value_t *_f = interpreter_walk(state, node->a);
+    if (_f->tag != VERB)
+      return state->udf;
+
+    value_t *_g = interpreter_walk(state, node->b);
+    if (_g->tag != VERB)
+      return state->udf;
+
+    value_t *_h = interpreter_walk(state, node->c);
+    if (_h->tag != VERB)
+      return state->udf;
+
+    verb_t *f = _f->val.verb;
+    verb_t *g = _g->val.verb;
+    verb_t *h = _h->val.verb;
+
+    verb_t *nv = verb_new();
+    nv->bonds = list_new();
+    list_push(nv->bonds, f);
+    list_push(nv->bonds, g);
+    list_push(nv->bonds, h);
+
+    size_t l = strlen(f->name) + strlen(g->name) + strlen(h->name) + 1;
+
+    nv->name = malloc_checked(l);
+    snprintf(nv->name, l, "%s%s%s", f->name, g->name, h->name);
+
+    nv->rank[0] = 0;
+    nv->rank[1] = 0;
+    nv->rank[2] = 0;
+    nv->monad = _fork_monad;
+    nv->dyad = _fork_dyad;
+
+    return value_new_verb(nv);
+  }
+
+  case N_HOOK: {
+    value_t *_f = interpreter_walk(state, node->a);
+    if (_f->tag != VERB)
+      return state->udf;
+
+    value_t *_g = interpreter_walk(state, node->b);
+    if (_g->tag != VERB)
+      return state->udf;
+
+    verb_t *f = _f->val.verb;
+    verb_t *g = _g->val.verb;
+
+    verb_t *nv = verb_new();
+    nv->bonds = list_new();
+    list_push(nv->bonds, f);
+    list_push(nv->bonds, g);
+
+    size_t l = strlen(f->name) + strlen(g->name) + 1;
+
+    nv->name = malloc_checked(l);
+    snprintf(nv->name, l, "%s%s", f->name, g->name);
+
+    nv->rank[0] = 0;
+    nv->rank[1] = 0;
+    nv->rank[2] = 0;
+    nv->monad = _hook_monad;
+    nv->dyad = _hook_dyad;
+
+    return value_new_verb(nv);
+  }
+
+  case N_BOND: {
+    value_t *_f = interpreter_walk(state, node->a);
+    if (_f->tag != VERB)
+      return state->udf;
+
+    value_t *g = interpreter_walk(state, node->b);
+
+    verb_t *f = _f->val.verb;
+
+    verb_t *nv = verb_new();
+    nv->bonds = list_new();
+    list_push(nv->bonds, f);
+    list_push(nv->bonds, g);
+
+    char *r = value_show(g);
+
+    size_t l = strlen(r) + strlen(f->name) + 1;
+
+    nv->name = malloc_checked(l);
+    snprintf(nv->name, l, "%s%s", r, f->name);
+
+    GC_FREE(r);
+
+    nv->rank[0] = 0;
+    nv->rank[1] = 0;
+    nv->rank[2] = 0;
+    nv->monad = _bond_monad;
+    nv->dyad = _bond_dyad;
+
+    return value_new_verb(nv);
+  }
+
+  case N_OVER: {
+    value_t *f = interpreter_walk(state, node->a);
+
+    value_t *_g = interpreter_walk(state, node->b);
+    if (_g->tag != VERB)
+      return state->udf;
+
+    value_t *_h = interpreter_walk(state, node->c);
+    if (_h->tag != VERB)
+      return state->udf;
+
+    verb_t *g = _g->val.verb;
+    verb_t *h = _h->val.verb;
+
+    verb_t *nv = verb_new();
+    nv->bonds = list_new();
+    list_push(nv->bonds, f);
+    list_push(nv->bonds, g);
+    list_push(nv->bonds, h);
+
+    char *r = value_show(f);
+
+    size_t l = strlen(r) + strlen(g->name) + strlen(h->name) + 1;
+
+    nv->name = malloc_checked(l);
+    snprintf(nv->name, l, "%s%s%s", r, g->name, h->name);
+
+    GC_FREE(r);
+
+    nv->rank[0] = 0;
+    nv->rank[1] = 0;
+    nv->rank[2] = 0;
+    nv->monad = _over_monad;
+    nv->dyad = _over_dyad;
+
+    return value_new_verb(nv);
+  }
+
+  case N_BIND: {
+    value_t *l = node->a->v;
+    node_t *b = node->b;
+
+    unsigned int argc = 0;
+    function_collect_args(b, &argc);
+    if (argc != 0)
+      b = node_new1(N_FUN, b);
+
+    value_t *r = interpreter_walk(state, b);
+
+    if (r->tag == VERB && argc == 0)
+      r->val.verb->mark = true;
+
+    value_t *ov = table_get(state->env, l->val.symbol);
+    if (ov && ov->tag == VERB && ov->val.verb->is_fun && r->tag == VERB && r->val.verb->is_fun) {
+      if (!ov->val.verb->monad && r->val.verb->monad) {
+        list_set(ov->val.verb->bonds, 0, r->val.verb->bonds->value);
+
+        ov->val.verb->monad = r->val.verb->monad;
+
+        break;
+      }
+
+      if (!ov->val.verb->dyad && r->val.verb->dyad) {
+        list_push(ov->val.verb->bonds, r->val.verb->bonds->next->value);
+
+        ov->val.verb->dyad = r->val.verb->dyad;
+
+        break;
+      }
+    }
+
+    table_set(state->env, l->val.symbol, r);
+  }
+  }
+
+  return state->nil;
+}
+
+value_t *verb_const(interpreter_t *state, verb_t *self, value_t *x) {
+  verb_t *nv = verb_new();
+  nv->bonds = list_new();
+  list_push(nv->bonds, x);
+
+  char *r = value_show(x);
+
+  size_t l = strlen(r) + 2;
+
+  nv->name = malloc_checked(l);
+  snprintf(nv->name, l, ":%s", r);
+
+  nv->rank[0] = 0;
+  nv->rank[1] = 0;
+  nv->rank[2] = 0;
+  nv->monad = _const_monad;
+  nv->dyad = _const_dyad;
+
+  return value_new_verb(nv);
+}
+
+value_t *verb_bind(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if (x->tag == SYMBOL) {
+    if (y->tag == VERB)
+      y->val.verb->mark = true;
+
+    table_set(state->env, x->val.symbol, y);
+  }
+
+  return state->udf;
+}
+
+
+table_t *Inverses;
+
+value_t *verb_obverse(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if (x->tag == VERB && y->tag == VERB) {
+    verb_t *vx = x->val.verb;
+
+    if (!y->val.verb->monad) 
+      return state->udf;
+
+    if (strcmp(vx->name, ":...") == 0 || strcmp(vx->name, ":x") == 0 || strcmp(vx->name, ":xy") == 0)
+      return state->udf;
+
+    if (table_has(Inverses, vx->name))
+      return state->udf;   
+
+    table_set(Inverses, vx->name, y->val.verb);
+
+    return state->nil;
+  }
+
+  return state->udf;
+}
+
+value_t *verb_flip(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag != ARRAY || list_empty(x->val.array))
+    return state->udf;
+
+  list_t *t = x->val.array;
+  if (!is_arrays_array(t))
+    return state->udf;
+
+  list_t *r = list_new();
+
+  value_t *c0 = t->value;
+  list_t *c0t = c0->val.array;
+
+  size_t c0l = list_length(c0t);
+  for (size_t i = 0; i < c0l; i++) {
+    list_t *nc = list_new();
+
+    list_t *t2 = t;
+    while (t2) {
+      value_t *rw = t2->value;
+      list_t *rwt = rw->val.array;
+      if (list_empty(rwt))
+        return state->udf;
+
+      value_t *v = list_index(rwt, i);
+      if (!v)
+        v = rwt->value;
+
+      list_push(nc, v);
+
+      t2 = t2->next;
+    }
+
+    list_push(r, value_new_array(nc));
+  }
+
+  return value_new_array(r);
+}
+
+value_t *verb_plus(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if ((x->tag == NUMBER || x->tag == CHAR) &&
+      (y->tag == NUMBER || y->tag == CHAR)) {
+    if (x->tag == CHAR || y->tag == CHAR)
+      return value_new_char(get_numeric(x) + get_numeric(y));
+
+    return value_new_number(get_numeric(x) + get_numeric(y));
+  }
+
+  return _NAN;
+}
+
+value_t *verb_sign(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag == NUMBER)
+    return x->val.number < 0? NNUMS[0]: x->val.number > 0? NUMS[1]: NUMS[0];
+
+  return _NAN;
+}
+
+double gcd(double a, double b) {
+  if (b != 0)
+    return gcd(b, fmod(a, b));
+  else
+    return fabs(a);
+}
+
+value_t *verb_gcd(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if (x->tag == NUMBER && y->tag == NUMBER)
+    return value_new_number(gcd(x->val.number, y->val.number));
+
+  return _NAN;
+}
+
+value_t *verb_sin(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag == NUMBER)
+    return value_new_number(sin(x->val.number));
+
+  return _NAN;
+}
+
+value_t *verb_square(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag == NUMBER)
+    return value_new_number(x->val.number * x->val.number);
+
+  return _NAN;
+}
+
+value_t *verb_negate(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag == NUMBER)
+    return value_new_number(-x->val.number);
+
+  return _NAN;
+}
+
+value_t *verb_minus(interpreter_t *state, verb_t *self, value_t *x,
+                    value_t *y) {
+  if ((x->tag == NUMBER || x->tag == CHAR) &&
+      (y->tag == NUMBER || y->tag == CHAR)) {
+    if (x->tag == CHAR || y->tag == CHAR)
+      return value_new_char(get_numeric(x) - get_numeric(y));
+
+    return value_new_number(get_numeric(x) - get_numeric(y));
+  }
+
+  return _NAN;
+}
+
+value_t *verb_atan(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag == NUMBER)
+    return value_new_number(atan(x->val.number));
+
+  return _NAN;
+}
+
+value_t *verb_atan2(interpreter_t *state, verb_t *self, value_t *x,
+                    value_t *y) {
+  if (x->tag == NUMBER && y->tag == NUMBER)
+    return value_new_number(atan2(x->val.number, y->val.number));
+
+  return _NAN;
+}
+
+value_t *verb_first(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag != ARRAY)
+    return x;
+
+  if (list_empty(x->val.array))
+    return state->udf;
+
+  return x->val.array->value;
+}
+
+value_t *verb_times(interpreter_t *state, verb_t *self, value_t *x,
+                    value_t *y) {
+  if ((x->tag == NUMBER || x->tag == CHAR) &&
+      (y->tag == NUMBER || y->tag == CHAR)) {
+    if (x->tag == CHAR || y->tag == CHAR)
+      return value_new_char(get_numeric(x) * get_numeric(y));
+
+    return value_new_number(get_numeric(x) * get_numeric(y));
+  }
+
+  return _NAN;
+}
+
+double lcm(double a, double b) { return (a * b) / gcd(a, b); }
+
+uint64_t factorial(uint64_t n) {
+  uint64_t r = 1;
+
+  while (n > 0)
+    r *= n--;
+
+  return r;
+}
+
+value_t *verb_factorial(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag == NUMBER)
+    return value_new_number(factorial((uint64_t)fabs(x->val.number)));
+
+  return _NAN;
+}
+
+value_t *verb_lcm(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if (x->tag == NUMBER && y->tag == NUMBER)
+    return value_new_number(lcm(x->val.number, y->val.number));
+
+  return _NAN;
+}
+
+value_t *verb_double(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag == NUMBER)
+    return value_new_number(x->val.number * 2);
+
+  return _NAN;
+}
+
+value_t *verb_replicate(interpreter_t *state, verb_t *self, value_t *x,
+                        value_t *y) {
+  if (x->tag == NUMBER) {
+    size_t k = fabs(x->val.number);
+
+    list_t *r = list_new();
+    while (k--)
+      list_push(r, y);
+
+    return value_new_array(r);
+  }
+
+  return state->udf;
+}
+
+value_t *verb_reciprocal(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag == NUMBER)
+    return value_new_number(1 / x->val.number);
+
+  return _NAN;
+}
+
+value_t *verb_divide(interpreter_t *state, verb_t *self, value_t *x,
+                     value_t *y) {
+  if (x->tag == NUMBER && y->tag == NUMBER) {
+    double ny = y->val.number;
+    if (ny == 0)
+      return INF;
+
+    return value_new_number(x->val.number / ny);
+  }
+
+  return _NAN;
+}
+
+double npower(double base, int n) {
+  if (n < 0)
+    return npower(1 / base, -n);
+  else if (n == 0)
+    return 1.0;
+  else if (n == 1)
+    return base;
+  else if (n % 2)
+    return base * npower(base * base, n / 2);
+  else
+    return npower(base * base, n / 2);
+}
+
+double nroot(double base, int n) {
+  if (n == 1)
+    return base;
+  else if (n <= 0 || base < 0)
+    return NAN;
+  else {
+    double delta, x = base / n;
+    do {
+      delta = (base / npower(x, n - 1) - x) / n;
+      x += delta;
+    } while (fabs(delta) >= 1e-8);
+
+    return x;
+  }
+}
+
+value_t *verb_sqrt(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag == NUMBER)
+    return value_new_number(sqrt(x->val.number));
+
+  return _NAN;
+}
+
+value_t *verb_root(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if (x->tag == NUMBER && y->tag == NUMBER)
+    return value_new_number(nroot(y->val.number, x->val.number));
+
+  return _NAN;
+}
+
+value_t *verb_halve(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag == NUMBER)
+    return value_new_number(x->val.number / 2);
+
+  return _NAN;
+}
+
+value_t *verb_idivide(interpreter_t *state, verb_t *self, value_t *x,
+                      value_t *y) {
+  if (x->tag == NUMBER && y->tag == NUMBER) {
+    double ny = y->val.number;
+    if (ny == 0)
+      return INF;
+
+    return value_new_number(trunc(x->val.number / ny));
+  }
+
+  return _NAN;
+}
+
+value_t *verb_enlist(interpreter_t *state, verb_t *self, value_t *x);
+value_t *verb_pred(interpreter_t *state, verb_t *self, value_t *x);
+value_t *verb_range(interpreter_t *state, verb_t *self, value_t *x, value_t *y);
+
+value_t *verb_enum(interpreter_t *state, verb_t *self, value_t *x) {
+  if (value_equals(x, NUMS[1]))
+    return verb_enlist(state, NULL, NUMS[0]);
+  else if (value_equals(x, NUMS[0]))
+    return state->unit;
+
+  return verb_range(state, self, NUMS[0], verb_pred(state, self, x));
+}
+
+value_t *verb_mod(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if (x->tag == NUMBER && y->tag == NUMBER) {
+    double ny = y->val.number;
+    if (ny == 0)
+      return _NAN;
+
+    return value_new_number(fmod(x->val.number, ny));
+  }
+
+  return _NAN;
+}
+
+value_t *verb_take(interpreter_t *state, verb_t *self, value_t *x, value_t *y);
+value_t *verb_drop(interpreter_t *state, verb_t *self, value_t *x, value_t *y);
+
+bool is_bad_num(double v) {
+  return isnan(v) || v == INFINITY || v == -INFINITY;
+}
+
+value_t *verb_odometer(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag != ARRAY)
+    x = verb_enlist(state, NULL, x);
+  else if (list_empty(x->val.array) || !x->val.array->next)
+    return state->udf;
+
+  size_t p = 1;
+  size_t xl = 0;
+
+  list_t *t = x->val.array;
+  while (t) {
+    value_t *it = t->value;
+    if (it->tag != NUMBER || is_bad_num(it->val.number))
+      return state->udf;
+
+    p *= (size_t)(it->val.number);
+
+    t = t->next; xl++;
+  }
+
+  if (p < 1)
+    return state->unit;
+
+  t = x->val.array;
+
+  uint64_t *lims = malloc_checked_atomic(sizeof(uint64_t) * xl);
+  for (size_t i = 0; i < xl; i++) {
+    lims[i] = (size_t)(((value_t *)t->value)->val.number);
+
+    t = t->next;
+  }
+
+  uint64_t **z = malloc_checked(sizeof(uint64_t *) * p);
+  for (size_t i = 0; i < p; i++)
+    z[i] = malloc_checked_atomic(sizeof(uint64_t) * xl);
+
+  for (size_t i = 0; i < p-1; i++) {
+    uint64_t *r = z[i];
+    uint64_t *s = z[i + 1];
+
+    bool carry = true;
+
+    for (size_t j = 0; j < xl; j++) {
+      uint64_t a = xl-1-j;
+
+      s[a] = r[a];
+
+      if (carry) {
+        s[a]++; carry = false;
+      }
+
+      if (s[a] >= lims[a]) {
+        s[a] = 0; carry = true;
+      }
+    }
+  }
+
+  GC_FREE(lims);
+
+  list_t *r = list_new();
+  for (size_t i = 0; i < p; i++) {
+    list_t *rw = list_new();
+
+    for (size_t j = 0; j < xl; j++)
+      list_push(rw, value_new_number(z[i][j]));
+
+    list_push(r, value_new_array(rw));
+
+    GC_FREE(z[i]);
+  }
+
+  GC_FREE(z);
+
+  return value_new_array(r);
+}
+
+value_t *verb_chunks(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if (x->tag != NUMBER)
+    return state->udf;
+
+  if (y->tag != ARRAY)
+    y = verb_enlist(state, NULL, y);
+  else if (list_empty(y->val.array))
+    return y;
+
+  list_t *r = list_new();
+
+  size_t l = list_length(y->val.array);
+  size_t cl = fabs(x->val.number);
+  for (size_t i = 0; i < l; i += cl)
+    list_push(r, verb_take(state, NULL, value_new_number(cl), verb_drop(state, NULL, value_new_number(i), y)));
+
+  return value_new_array(r);
+}
+
+value_t *verb_exp(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag == NUMBER)
+    return value_new_number(exp(x->val.number));
+
+  return _NAN;
+}
+
+value_t *verb_power(interpreter_t *state, verb_t *self, value_t *x,
+                    value_t *y) {
+  if (x->tag == NUMBER && y->tag == NUMBER)
+    return value_new_number(pow(x->val.number, y->val.number));
+
+  return _NAN;
+}
+
+value_t *verb_nlog(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag == NUMBER)
+    return value_new_number(log(x->val.number));
+
+  return _NAN;
+}
+
+value_t *verb_log(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if (x->tag == NUMBER && y->tag == NUMBER)
+    return value_new_number(log(y->val.number) / log(x->val.number));
+
+  return _NAN;
+}
+
+int bits_needed(uint32_t value) {
+  int bits = 0;
+  for (int bit_test = 16; bit_test > 0; bit_test >>= 1) {
+    if (value >> bit_test != 0) {
+      bits += bit_test;
+      value >>= bit_test;
+    }
+  }
+
+  return bits + value;
+}
+
+value_t *verb_bits(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag == NUMBER) {
+    int n = x->val.number;
+    int bk = bits_needed(n);
+
+    list_t *r = list_new();
+    for (int i = 0; i < bk; i++)
+      if ((n & (1 << i)) >> i)
+        list_push(r, NUMS[1]);
+      else
+        list_push(r, NUMS[0]);
+
+    return value_new_array(r);
+  }
+
+  return state->udf;
+}
+
+value_t *verb_base(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if (x->tag == NUMBER && y->tag == NUMBER) {
+    size_t v = fabs(y->val.number);
+    size_t b = fabs(x->val.number);
+    if (b < 2)
+      return state->udf;
+
+    list_t *r = list_new();
+    while (v > 0) {
+      r = list_insert(&r, 0, value_new_number(v % b));
+
+      v /= b;
+    }
+
+    return value_new_array(r);
+  }
+
+  return state->udf;
+}
+
+ssize_t indexOf(list_t *l, value_t *x) {
+  if (list_empty(l))
+    return -1;
+
+  size_t i = 0;
+
+  while (l) {
+    if (value_equals(l->value, x))
+      return i;
+
+    l = l->next;
     i++;
-    if(i>=table->capacity)i=0;
-    if(i==index)BR;}
-  R F;}
-typedef struct _Vt Vt;
-typedef struct _St St;
-typedef struct _vt vt;
-struct _St{Tt*env;
-  Ar*args;
-  Ar*selfrefs;
-  Vt*nil;
-  Vt*udf;
-  Vt*unit;
-  vt*at;
-  B bn;};
-struct _vt{S name;
-  UI rank[3];
-  Ar*bonds;
-  B mark;
-  B is_fun;
-  Vt*(*monad)(St*,vt*,Vt*);
-  Vt*(*dyad)(St*,vt*,Vt*,Vt*);};
-typedef struct{S name;
-  vt*(*adverb)(St*,Vt*);
-  vt*(*conjunction)(St*,Vt*,Vt*);}advt;
-struct _Vt{enum Vtag_t{ARRAY,VERB,SYM,NUM,CHAR,NIL,UDF}tag;
-  union{Ar*array;
-    vt*verb;
-    S symbol;
-    D number;
-    UC _char;}val;};
-vt*vnew(){vt*verb=ma(SO(vt));R verb;}
-Vt*Vnew(enum Vtag_t tag){Vt*val;
-  if(tag>SYM)val=maa(SO(Vt));
-  else val=ma(SO(Vt));
-  val->tag=tag;R val;}
-Vt*VnC(enum Vtag_t tag){Vt*val=mau(SO(Vt));
-  val->tag=tag;R val;}
-Vt*_UNIT;
-Vt*Vna(Ar*array){if(!array->data){FR(array);R _UNIT;}
-  Vt*val=Vnew(ARRAY);
-  val->val.array=array;R val;}
-Tt*VCACHE;
-Vt*Vnv(vt*verb){Vt*val;
-  if((val=Tget(VCACHE,verb->name)))R val;
-  val=Vnew(VERB);
-  val->val.verb=verb;R val;}
-Tt*SCACHE;
-Vt*Vny(S symbol){Vt*val;
-  if((val=Tget(SCACHE,symbol)))R val;
-  val=VnC(SYM);
-  val->val.symbol=symbol;
-  Tset(SCACHE,symbol,val);R val;}
-Vt*_NAN,*INF,*NINF;
-Vt*NNUMS[8];
-Vt*NUMS[256];
-Vt*CHARS[256];
-Vt*Vnn(D number){if(isnan(number))R _NAN;
-  elif(number==INFINITY)R INF;
-  elif(number==-INFINITY)R NINF;
-  elif(number>=0&&number<256&&number==(D)((Z)number))R NUMS[(Z)number];
-  elif(number<0&&number>=-8&&fabs(number)==(D)((Z)fabs(number)))R NNUMS[((Z)fabs(number))-1];
-  Vt*val=Vnew(NUM);
-  val->val.number=number;R val;}
-B Veq(Vt*x,Vt*y){if(xt!=yt)R F;
-  SW(xt){CS ARRAY:{Ar*tx=xa;
-    Ar*ty=ya;
-    if(tx->length==0&&ty->length==0)BR;
-    if(tx->length!=ty->length)R F;
-    for(Z i=0;i<tx->length;i++)if(!Veq(tx->data[i],ty->data[i]))R F;}
-  CS VERB:R strcmp(xV->name,xV->name)==0;
-  CS SYM:R strcmp(xY,yY)==0;
-  CS NUM:if(isnan(xn)&&isnan(yn))BR;R xn==yn;
-  CS CHAR:R x==y;
-  CS NIL:CS UDF:BR;}
-  R T;}
-B Cap(Ar*a){for(Z i=0;i<a->length;i++){Vt*v=a->data[i];
-    if(v->tag!=CHAR||!isprint(v->val._char))R F;}
-  R T;}
-B is_bytes_array(Ar*a){for(Z i=0;i<a->length;i++){Vt*v=a->data[i];
-    if(v->tag!=CHAR)R F;}
-  R T;}
-B Aap(Ar*a){for(Z i=0;i<a->length;i++){Vt*v=a->data[i];
-    if(v->tag!=ARRAY)R F;}
-  R T;}
-B nonar(Ar*a){if(!a->data)R T;
-  for(Z i=1;i<a->length;i++){Vt*v=a->data[i];
-    if(v->tag==ARRAY)R F;}
-  R T;}
-B matp(Ar*a){if(a->length<2)R F;
-  Z rwl=((Vt*)a->data[0])->val.array->length;
-  if(rwl<1)R F;
-  for(Z i=0;i<a->length;i++){Vt*v=a->data[i];
-    if(v->tag!=ARRAY||v->val.array->length!=rwl||!nonar(v->val.array)||Cap(v->val.array))R F;}
-  R T;}
-S Vshow(Vt*v);
-S show_array(Vt*v){if(v->tag!=ARRAY)R Vshow(v);
-  Ar*t=v->val.array;
-  if(!t->data)R sdup("()");
-  Bt*buf=Bnew();
-  if(t->length==1){Bappend(buf,',');
-    S ts=Vshow(t->data[0]);
-    BappendS(buf,ts);
-    FR(ts);R Bread(buf);}
-  if(Cap(t)){for(Z i=0;i<t->length;i++)Bappend(buf,((Vt*)t->data[i])->val._char);R Bread(buf);}
-  if(!Aap(t))for(Z i=0;i<t->length;i++){S ts=Vshow(t->data[i]);
-      BappendS(buf,ts);
-      FR(ts);
-      if(i!=t->length-1)Bappend(buf,' ');}
-  elif(matp(t)){Z rwl=0;
-    Z pad=0;
-    Z padl=0;
-    Ar*ss=An();
-    for(Z i=0;i<t->length;i++){Vt*rw=t->data[i];
-      Ar*rwt=rw->val.array;
-      if(rwl<1)rwl=rwt->length;
-      for(Z j=0;j<rwt->length;j++){S s=Vshow(rwt->data[j]);
-        Z z=strlen(s);
-        if(z>pad)pad=z;
-        if(j==0&&z>padl)padl=z;
-        Ap(ss,s);}}
-    Z k=0;
-    for(Z i=0;i<ss->length;i++){S s=ss->data[i];
-      Z mp=(k==0?padl:pad)-strlen(s);
-      WH(mp--)Bappend(buf,' ');
-      BappendS(buf,s);
-      FR(s);
-      if(i!=ss->length-1){if(k==rwl-1){k=0;
-          Bappend(buf,'\n');}else{Bappend(buf,' ');
-          k++;}}}
-    FR(ss->data);
-    FR(ss);}else for(Z i=0;i<t->length;i++){Vt*rw=t->data[i];
-      S ts=show_array(rw);
-      BappendS(buf,ts);
-      FR(ts);
-      if(i!=t->length-1)Bappend(buf,'\n');}
-  R Bread(buf);}
-S Vshow(Vt*v){SW(v->tag){CS ARRAY:R show_array(v);
-  CS VERB:R sdup(v->val.verb->name);
-  CS SYM:R sdup(v->val.symbol);
-  CS NUM:{C buf[128];
-    snprintf(buf,SO(buf),"%.15g",vn);R sdup(buf);}
-  CS CHAR:{if(!isprint(v->val._char)){C buf[16];
-      snprintf(buf,SO(buf),"4t.%d",v->val._char);R sdup(buf);}
-    C buf[2];
-    buf[0]=v->val._char;
-    buf[1]=0;R sdup(buf);}
-  CS NIL:R sdup("nil");
-  CS UDF:R sdup("udf");}
-  R sdup("<?>");}
-S Vstr(Vt*v){if(v->tag==ARRAY&&v->val.array->length==1&&((Vt*)v->val.array->data[0])->tag==CHAR)R Vshow(v->val.array->data[0]);
-  elif(v->tag==ARRAY&&is_bytes_array(v->val.array)){Bt*buf=Bnew();
-    for(Z i=0;i<v->val.array->length;i++)Bappend(buf,((Vt*)v->val.array->data[i])->val._char);R Bread(buf);}
-  R Vshow(v);}
-D Vnum(Vt*v){if(v->tag==CHAR)R v->val._char;R vn;}
-B VTp(Vt*x){SW(xt){CS ARRAY:R xal!=0;
-  CS NUM:CS CHAR:R Vnum(x)!=0;
-  CS NIL:CS UDF:R F;
-  default:R T;}}
-vt*Gv(S s);
-St*Sn(void){St*st=ma(SO(St));
-  st->env=Tnew();
-  st->args=An();
-  st->selfrefs=An();
-  st->nil=Vnew(NIL);
-  st->udf=Vnew(UDF);
-  st->unit=_UNIT;
-  st->at=Gv("@");R st;}
-V Serror(St*st,S e){fprintf(stderr,"%s error\n",e);
-  exit(1);}
-Vt*eR(St*st,vt*f,Vt*x,UI d,UI rm){if(!f->monad)R st->udf;
-  if(d>=rm||xt!=ARRAY){if(f->mark)Ap(st->selfrefs,f);
-    Vt*r=f->monad(st,f,x);
-    if(f->mark)AP(st->selfrefs);R r;}
-  Ar*t=xa;
-  if(!t->data)R x;
-  Ar*l=Ank(t->length);
-  for(Z i=0;i<t->length;i++)l->data[i]=eR(st,f,t->data[i],d+1,rm);R Vna(l);}
-Vt*apM(St*st,Vt*f,Vt*x){if(f->tag!=VERB)R st->udf;
-  if(!f->val.verb->monad)R st->udf;R eR(st,f->val.verb,x,0,f->val.verb->rank[0]);}
-Vt*tgth(St*st,vt*f,Vt*x,Vt*y,UI dl,UI dr,UI rl,UI rr){if(!f->dyad)R st->udf;
-  if(dl>=rl&&dr>=rr){if(f->mark)Ap(st->selfrefs,f);
-    Vt*r=f->dyad(st,f,x,y);
-    if(f->mark)AP(st->selfrefs);R r;}
-  if(dl<rl&&dr<rr&&xt==ARRAY&&yt==ARRAY){Ar*tx=xa;
-    Ar*ty=ya;
-    if(!tx->data||!ty->data)R !tx->data?x:y;
-    Ar*t=Ank(ty->length<tx->length?ty->length:tx->length);
-    for(Z i=0;i<tx->length;i++){if(i>=ty->length)BR;
-      t->data[i]=
-          tgth(st,f,tx->data[i],ty->data[i],dl+1,dr+1,rl,rr);}
-    R Vna(t);}elif((xt!=ARRAY||dl>=rl)&&yt==ARRAY&&dr<rr){Ar*ty=ya;
-    if(!ty->data)R y;
-    Ar*t=Ank(ty->length);
-    for(Z i=0;i<ty->length;i++)t->data[i]=tgth(st,f,x,ty->data[i],dl,dr+1,rl,rr);R Vna(t);}elif((yt!=ARRAY||dr>=rr)&&xt==ARRAY&&dl<rl){Ar*tx=xa;
-    if(!tx->data)R x;
-    Ar*t=Ank(tx->length);
-    for(Z i=0;i<tx->length;i++)t->data[i]=tgth(st,f,tx->data[i],y,dl+1,dr,rl,rr);R Vna(t);}
-  if(f->mark)Ap(st->selfrefs,f);
-  Vt*r=f->dyad(st,f,x,y);
-  if(f->mark)AP(st->selfrefs);R r;}
-Vt*apD(St*st,Vt*f,Vt*x,Vt*y){if(f->tag!=VERB)R st->nil;R tgth(st,f->val.verb,x,y,0,0,f->val.verb->rank[1],f->val.verb->rank[2]);}
-typedef struct _Nt Nt;
-struct _Nt{enum Ntag_t{N_STRAND,N_LITERAL,N_INDEX1,N_INDEX2,N_FUN,N_MONAD,N_DYAD,N_ADV,N_CONJ,N_PARTIAL_CONJ,N_FORK,N_HOOK,N_BOND,N_OVER,N_BIND}tag;
-  advt*av;
-  Vt*v;
-  Ar*l;
-  Nt*a;
-  Nt*b;
-  Nt*c;
-  Z dp;};
-S Nshow(Nt*n){SW(n->tag){CS N_STRAND:{Bt*buf=Bnew();
-    for(Z i=0;i<n->l->length;i++){if(i!=0)BappendS(buf,",:");
-      S s=Nshow(n->l->data[i]);
-      BappendS(buf,s);
-      FR(s);}
-    R Bread(buf);}
-  CS N_LITERAL:R Vshow(n->v);
-  CS N_INDEX1:{S s;
-    Bt*buf=Bnew();
-    s=Nshow(n->a);
-    BappendS(buf,s);
-    FR(s);
-    Bappend(buf,' ');
-    s=Nshow(n->b);
-    BappendS(buf,s);
-    FR(s);R Bread(buf);}
-  CS N_INDEX2:{S s;
-    Bt*buf=Bnew();
-    s=Nshow(n->a);
-    BappendS(buf,s);
-    FR(s);
-    Bappend(buf,' ');
-    s=Nshow(n->b);
-    BappendS(buf,s);
-    FR(s);
-    Bappend(buf,' ');
-    s=Nshow(n->c);
-    BappendS(buf,s);
-    FR(s);R Bread(buf);}
-  CS N_FUN:{Bt*buf=Bnew();
-    Bappend(buf,':');
-    S s=Nshow(n->a);
-    BappendS(buf,s);
-    FR(s);R Bread(buf);}
-  CS N_MONAD:CS N_HOOK:CS N_BOND:CS N_OVER:{S s;
-    Bt*buf=Bnew();
-    s=Nshow(n->a);
-    BappendS(buf,s);
-    FR(s);
-    s=Nshow(n->b);
-    BappendS(buf,s);
-    FR(s);R Bread(buf);}
-  CS N_DYAD:{S s;
-    Bt*buf=Bnew();
-    s=Nshow(n->b);
-    BappendS(buf,s);
-    FR(s);
-    s=Nshow(n->a);
-    BappendS(buf,s);
-    FR(s);
-    s=Nshow(n->c);
-    BappendS(buf,s);
-    FR(s);R Bread(buf);}
-  CS N_ADV:CS N_PARTIAL_CONJ:{Bt*buf=Bnew();
-    S s=Nshow(n->a);
-    BappendS(buf,s);
-    FR(s);
-    BappendS(buf,n->av->name);R Bread(buf);}
-  CS N_CONJ:{S s;
-    Bt*buf=Bnew();
-    s=Nshow(n->a);
-    BappendS(buf,s);
-    FR(s);
-    BappendS(buf,n->av->name);
-    s=Nshow(n->b);
-    BappendS(buf,s);
-    FR(s);R Bread(buf);}
-  CS N_FORK:{S s;
-    Bt*buf=Bnew();
-    s=Nshow(n->a);
-    BappendS(buf,s);
-    FR(s);
-    s=Nshow(n->b);
-    BappendS(buf,s);
-    FR(s);
-    s=Nshow(n->c);
-    BappendS(buf,s);
-    FR(s);R Bread(buf);}
-  CS N_BIND:{S s;
-    Bt*buf=Bnew();
-    s=Nshow(n->a);
-    BappendS(buf,s);
-    FR(s);
-    Bappend(buf,':');
-    s=Nshow(n->b);
-    BappendS(buf,s);
-    FR(s);R Bread(buf);}}
-  R sdup("<?>");}
-Vt*_fork_m(St*st,vt*self,Vt*x){vt*f=Ai(self->bonds,0);
-  vt*g=Ai(self->bonds,1);
-  vt*h=Ai(self->bonds,2);
-  Vt*l=eR(st,f,x,0,f->rank[0]);
-  Vt*r=eR(st,h,x,0,f->rank[0]);R tgth(st,g,l,r,0,0,g->rank[1],g->rank[2]);}
-Vt*_fork_d(St*st,vt*self,Vt*x,Vt*y){vt*f=Ai(self->bonds,0);
-  vt*g=Ai(self->bonds,1);
-  vt*h=Ai(self->bonds,2);
-  Vt*l=eR(st,f,x,0,f->rank[0]);
-  Vt*r=eR(st,h,y,0,f->rank[0]);R tgth(st,g,l,r,0,0,g->rank[1],g->rank[2]);}
-Vt*_hook_m(St*st,vt*self,Vt*x){vt*f=Ai(self->bonds,0);
-  vt*g=Ai(self->bonds,1);
-  Vt*r=eR(st,g,x,0,g->rank[0]);R eR(st,f,r,0,f->rank[0]);}
-Vt*_hook_d(St*st,vt*self,Vt*x,Vt*y){vt*f=Ai(self->bonds,0);
-  vt*g=Ai(self->bonds,1);
-  Vt*r=tgth(st,g,x,y,0,0,g->rank[1],g->rank[2]);R eR(st,f,r,0,f->rank[0]);}
-Vt*_bond_m(St*st,vt*self,Vt*x){vt*f=Ai(self->bonds,0);
-  Vt*g=Ai(self->bonds,1);R tgth(st,f,g,x,0,0,f->rank[1],f->rank[2]);}
-Vt*_bond_d(St*st,vt*self,Vt*x,Vt*y){vt*f=Ai(self->bonds,0);
-  Vt*g=Ai(self->bonds,1);
-  Vt*r=tgth(st,f,x,y,0,0,f->rank[1],f->rank[2]);R tgth(st,f,g,r,0,0,f->rank[1],f->rank[2]);}
-Vt*_over_m(St*st,vt*self,Vt*x){Vt*f=Ai(self->bonds,0);
-  vt*g=Ai(self->bonds,1);
-  vt*h=Ai(self->bonds,2);
-  Vt*l=eR(st,h,x,0,h->rank[0]);R tgth(st,g,f,l,0,0,g->rank[1],g->rank[2]);}
-Vt*_over_d(St*st,vt*self,Vt*x,Vt*y){Vt*f=Ai(self->bonds,0);
-  vt*g=Ai(self->bonds,1);
-  vt*h=Ai(self->bonds,2);
-  Vt*l=tgth(st,h,x,y,0,0,h->rank[1],h->rank[2]);R tgth(st,g,f,l,0,0,g->rank[1],g->rank[2]);}
-B nca(Nt*node,unsigned int*argc){if(!node)R F;
-  if(node->tag==N_LITERAL&&node->v->tag==SYM&&strcmp(node->v->val.symbol,"y")==0){*argc=2;R T;}elif(node->tag==N_LITERAL&&node->v->tag==SYM&&strcmp(node->v->val.symbol,"x")==0){if(*argc<2)*argc=1;}elif(node->tag==N_MONAD||node->tag==N_CONJ||node->tag==N_HOOK||node->tag==N_BOND||node->tag==N_INDEX1){if(nca(node->a,argc))R T;
-    if(nca(node->b,argc))R T;}elif(node->tag==N_DYAD||node->tag==N_FORK||node->tag==N_OVER||node->tag==N_INDEX2){if(nca(node->a,argc))R T;
-    if(nca(node->b,argc))R T;
-    if(nca(node->c,argc))R T;}elif(node->tag==N_ADV){if(nca(node->a,argc))R T;}elif(node->tag==N_STRAND){Ar*t=node->l;
-    for(Z i=0;i<t->length;i++)if(nca(t->data[i],argc))R T;}elif(node->tag==N_BIND){if(nca(node->b,argc))R T;}
-  R F;}
-Vt*Swalk(St*st,Nt*node);
-Vt*_const_m(St*st,vt*self,Vt*x){R Swalk(st,self->bonds->data[0]);}
-Vt*_const_d(St*st,vt*self,Vt*x,Vt*y){R Swalk(st,self->bonds->data[0]);}
-Vt*_constv_m(St*st,vt*self,Vt*x){R self->bonds->data[0];}
-Vt*_constv_d(St*st,vt*self,Vt*x,Vt*y){R self->bonds->data[0];}
-Vt*_fun_m(St*st,vt*self,Vt*x){Ar*args=An();
-  Ap(args,x);
-  Ap(args,self);
-  Ap(st->args,args);
-  Vt*r=Swalk(st,self->bonds->data[0]);
-  AP(st->args);
-  FR(args);R r;}
-Vt*_fun_d(St*st,vt*self,Vt*x,Vt*y){Ar*args=An();
-  Ap(args,x);
-  Ap(args,y);
-  Ap(args,self);
-  Ap(st->args,args);
-  Vt*r=Swalk(st,self->bonds->data[1]);
-  AP(st->args);
-  FR(args);R r;}
-Vt*_partial_conjunction(St*st,vt*self,Vt*x){advt*av=self->bonds->data[0];
-  Vt*a=self->bonds->data[1];R Vnv(av->conjunction(st,a,x));}
-Nt*Nn1(enum Ntag_t tag,Nt*a);
-Vt*Swalk(St*st,Nt*node){if(!node)R st->nil;
-  SW(node->tag){CS N_STRAND:{Ar*t=Ac(node->l);
-    for(Z i=0;i<t->length;i++)t->data[i]=Swalk(st,t->data[i]);R Vna(t);}
-  CS N_LITERAL:{Vt*v=node->v;
-    Vt*t=N;
-    if(v->tag==SYM){S n=v->val.symbol;
-      if(st->args->data){Ar*args=Ai(st->args,-1);
-        Z argc=args->length-1;
-        if(argc==2&&strcmp(n,"y")==0)R args->data[1];
-        elif(strcmp(n,"x")==0)R args->data[0];}
-      if((t=Tget(st->env,n)))R t;
-      if(strcmp(n,"T")==0)R Vnn(time(N));}
-    R v;}
-  CS N_INDEX1:R tgth(st,st->at,Swalk(st,node->a),Swalk(st,node->b),0,0,st->at->rank[1],st->at->rank[2]);
-  CS N_INDEX2:R tgth(st,st->at,tgth(st,st->at,Swalk(st,node->a),Swalk(st,node->b),0,0,st->at->rank[1],st->at->rank[2]),Swalk(st,node->c),0,0,st->at->rank[1],st->at->rank[2]);
-  CS N_FUN:{UI argc=0;
-    nca(node->a,&argc);
-    vt*nv=vnew();
-    if(argc>0)nv->is_fun=T;
-    nv->bonds=An();
-    S s=Nshow(node->a);
-    Z z=strlen(s)+2;
-    nv->name=maa(z);
-    snprintf(nv->name,z,":%s",s);
-    FR(s);
-    nv->rank[0]=0;
-    nv->rank[1]=0;
-    nv->rank[2]=0;
-    if(argc==0){Ap(nv->bonds,node->a);
-      nv->monad=_const_m;
-      nv->dyad=_const_d;}elif(argc==1){Ap(nv->bonds,node->a);
-      nv->monad=_fun_m;
-      nv->dyad=N;}else{nv->monad=N;
-      Ap(nv->bonds,st->udf);
-      Ap(nv->bonds,node->a);
-      nv->dyad=_fun_d;}
-    R Vnv(nv);}
-  CS N_MONAD:R apM(st,Swalk(st,node->a),Swalk(st,node->b));
-  CS N_DYAD:R apD(st,Swalk(st,node->a),Swalk(st,node->b),Swalk(st,node->c));
-  CS N_ADV:{Vt*v=Swalk(st,node->a);
-    vt*nv=node->av->adverb(st,v);
-    if(node->dp<2)nv->mark=T;R Vnv(nv);}
-  CS N_CONJ:{Vt*v1=Swalk(st,node->a);
-    Vt*v2=Swalk(st,node->b);
-    vt*nv=node->av->conjunction(st,v1,v2);
-    if(node->dp<2)nv->mark=T;R Vnv(nv);}
-  CS N_PARTIAL_CONJ:{vt*nv=vnew();
-    Vt*a=Swalk(st,node->a);
-    S r=Vshow(a);
-    Z l=strlen(r)+strlen(node->av->name)+1;
-    nv->name=maa(l);
-    snprintf(nv->name,l,"%s%s",r,node->av->name);
-    FR(r);
-    nv->bonds=An();
-    Ap(nv->bonds,node->av);
-    Ap(nv->bonds,a);
-    nv->rank[0]=0;
-    nv->rank[1]=0;
-    nv->rank[2]=0;
-    nv->monad=_partial_conjunction;
-    nv->dyad=N;
-    if(node->dp<2)nv->mark=T;R Vnv(nv);}
-  CS N_FORK:{Vt*_f=Swalk(st,node->a);
-    if(_f->tag!=VERB)R st->udf;
-    Vt*_g=Swalk(st,node->b);
-    if(_g->tag!=VERB)R st->udf;
-    Vt*_h=Swalk(st,node->c);
-    if(_h->tag!=VERB)R st->udf;
-    vt*f=_f->val.verb;
-    vt*g=_g->val.verb;
-    vt*h=_h->val.verb;
-    vt*nv=vnew();
-    nv->bonds=Ank(3);
-    nv->bonds->data[0]=f;
-    nv->bonds->data[1]=g;
-    nv->bonds->data[2]=h;
-    Z l=strlen(f->name)+strlen(g->name)+strlen(h->name)+1;
-    nv->name=maa(l);
-    snprintf(nv->name,l,"%s%s%s",f->name,g->name,h->name);
-    nv->rank[0]=0;
-    nv->rank[1]=0;
-    nv->rank[2]=0;
-    nv->monad=_fork_m;
-    nv->dyad=_fork_d;
-    if(node->dp<2)nv->mark=T;R Vnv(nv);}
-  CS N_HOOK:{Vt*_f=Swalk(st,node->a);
-    if(_f->tag!=VERB)R st->udf;
-    Vt*_g=Swalk(st,node->b);
-    if(_g->tag!=VERB)R st->udf;
-    vt*f=_f->val.verb;
-    vt*g=_g->val.verb;
-    vt*nv=vnew();
-    nv->bonds=Ank(2);
-    nv->bonds->data[0]=f;
-    nv->bonds->data[1]=g;
-    Z l=strlen(f->name)+strlen(g->name)+1;
-    nv->name=maa(l);
-    snprintf(nv->name,l,"%s%s",f->name,g->name);
-    nv->rank[0]=0;
-    nv->rank[1]=0;
-    nv->rank[2]=0;
-    nv->monad=_hook_m;
-    nv->dyad=_hook_d;
-    if(node->dp<2)nv->mark=T;R Vnv(nv);}
-  CS N_BOND:{Vt*_f=Swalk(st,node->a);
-    if(_f->tag!=VERB)R st->udf;
-    Vt*g=Swalk(st,node->b);
-    vt*f=_f->val.verb;
-    vt*nv=vnew();
-    nv->bonds=Ank(2);
-    nv->bonds->data[0]=f;
-    nv->bonds->data[1]=g;
-    S r=Vshow(g);
-    Z l=strlen(r)+strlen(f->name)+1;
-    nv->name=maa(l);
-    snprintf(nv->name,l,"%s%s",r,f->name);
-    FR(r);
-    nv->rank[0]=0;
-    nv->rank[1]=0;
-    nv->rank[2]=0;
-    nv->monad=_bond_m;
-    nv->dyad=_bond_d;
-    if(node->dp<2)nv->mark=T;R Vnv(nv);}
-  CS N_OVER:{Vt*f=Swalk(st,node->a);
-    Vt*_g=Swalk(st,node->b);
-    if(_g->tag!=VERB)R st->udf;
-    Vt*_h=Swalk(st,node->c);
-    if(_h->tag!=VERB)R st->udf;
-    vt*g=_g->val.verb;
-    vt*h=_h->val.verb;
-    vt*nv=vnew();
-    nv->bonds=Ank(3);
-    nv->bonds->data[0]=f;
-    nv->bonds->data[1]=g;
-    nv->bonds->data[2]=h;
-    S r=Vshow(f);
-    Z l=strlen(r)+strlen(g->name)+strlen(h->name)+1;
-    nv->name=maa(l);
-    snprintf(nv->name,l,"%s%s%s",r,g->name,h->name);
-    FR(r);
-    nv->rank[0]=0;
-    nv->rank[1]=0;
-    nv->rank[2]=0;
-    nv->monad=_over_m;
-    nv->dyad=_over_d;
-    if(node->dp<2)nv->mark=T;R Vnv(nv);}
-  CS N_BIND:{Vt*l=node->a->v;
-    Nt*b=node->b;
-    if(st->bn||st->args->data||node->dp!=0){Tset(st->env,l->val.symbol,Swalk(st,b));BR;}
-    UI argc=0;
-    nca(b,&argc);
-    if(argc!=0)b=Nn1(N_FUN,b);
-    B t=st->bn;
-    st->bn=T;
-    Vt*r=Swalk(st,b);
-    st->bn=t;
-    if(argc!=0){FR(r->val.verb->name);
-      r->val.verb->name=l->val.symbol;}
-    if(r->tag==VERB&&argc==0)r->val.verb->mark=T;
-    Vt*ov=Tget(st->env,l->val.symbol);
-    if(ov&&ov->tag==VERB&&ov->val.verb->is_fun&&r->tag==VERB&&r->val.verb->is_fun){if(!ov->val.verb->monad&&r->val.verb->monad){As(ov->val.verb->bonds,0,r->val.verb->bonds->data[0]);
-        ov->val.verb->monad=r->val.verb->monad;BR;}
-      if(!ov->val.verb->dyad&&r->val.verb->dyad){Ap(ov->val.verb->bonds,r->val.verb->bonds->data[1]);
-        ov->val.verb->dyad=r->val.verb->dyad;BR;}}
-    Tset(st->env,l->val.symbol,r);}BR;}
-  R st->nil;}
-Vt*vconst(St*st,vt*self,Vt*x){vt*nv=vnew();
-  nv->bonds=Ank(1);
-  nv->bonds->data[0]=x;
-  S r=Vshow(x);
-  Z l=strlen(r)+2;
-  nv->name=maa(l);
-  snprintf(nv->name,l,":%s",r);
-  nv->rank[0]=0;
-  nv->rank[1]=0;
-  nv->rank[2]=0;
-  nv->monad=_constv_m;
-  nv->dyad=_constv_d;R Vnv(nv);}
-Vt*vbind(St*st,vt*self,Vt*x,Vt*y){if(xt==SYM){if(yt==VERB)yV->mark=T;
-    Tset(st->env,xY,y);}
-  R st->udf;}
-Tt*Inverses;
-Vt*vunbind(St*st,vt*self,Vt*x){if(xt==SYM){Tdelete(st->env,xY);R st->nil;}
-  R st->udf;}
-Vt*vobverse(St*st,vt*self,Vt*x,Vt*y){if(xt==VERB&&yt==VERB){vt*vx=xV;
-    if(!yV->monad)R st->udf;
-    if(vx->is_fun)R st->udf;
-    if(Thas(Inverses,vx->name))R st->udf;
-    Tset(Inverses,vx->name,yV);R st->nil;}
-  R st->udf;}
-Vt*vflip(St*st,vt*self,Vt*x){if(xt!=ARRAY||!xad)R st->udf;
-  if(!Aap(xa))R st->udf;
-  Ar*r=An();
-  Vt*c0=xad[0];
-  Ar*c0t=c0->val.array;
-  Z c0l=c0t->length;
-  for(Z i=0;i<c0l;i++){Ar*nc=An();
-    for(Z j=0;j<xal;j++){Vt*rw=xad[j];
-      Ar*rwt=rw->val.array;
-      if(!rwt->data)R st->udf;
-      Vt*v=Ai(rwt,i);
-      if(!v)v=rwt->data[0];
-      Ap(nc,v);}
-    Ap(r,Vna(nc));}
-  R Vna(r);}
-Vt*vplus(St*st,vt*self,Vt*x,Vt*y){if((xt==NUM||xt==CHAR)&&(yt==NUM||yt==CHAR)){if(xt==CHAR||yt==CHAR)R Vnc(Vnum(x)+Vnum(y));R Vnn(Vnum(x)+Vnum(y));}
-  R _NAN;}
-Vt*vsign(St*st,vt*self,Vt*x){if(xt==NUM)R xn<0?NNUMS[0]:xn>0?NUMS[1]:NUMS[0];R _NAN;}
-D gcd(D a,D b){if(b!=0)R gcd(b,fmod(a,b));
-  else R fabs(a);}
-Vt*vgcd(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM&&yt==NUM)R Vnn(gcd(xn,yn));R _NAN;}
-Vt*vsin(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(sin(xn));R _NAN;}
-Vt*vsquare(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(xn*xn);R _NAN;}
-Vt*vnegate(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(-xn);R _NAN;}
-Vt*vminus(St*st,vt*self,Vt*x,Vt*y){if((xt==NUM||xt==CHAR)&&(yt==NUM||yt==CHAR)){if(xt==CHAR||yt==CHAR)R Vnc(Vnum(x)-Vnum(y));R Vnn(Vnum(x)-Vnum(y));}
-  R _NAN;}
-Vt*vatan(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(atan(xn));R _NAN;}
-Vt*vatan2(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM&&yt==NUM)R Vnn(atan2(xn,yn));R _NAN;}
-Vt*vfirst(St*st,vt*self,Vt*x){if(xt!=ARRAY)R x;
-  if(!xad)R st->udf;R xad[0];}
-Vt*vtimes(St*st,vt*self,Vt*x,Vt*y){if((xt==NUM||xt==CHAR)&&(yt==NUM||yt==CHAR)){if(xt==CHAR||yt==CHAR)R Vnc(Vnum(x)*Vnum(y));R Vnn(Vnum(x)*Vnum(y));}
-  R _NAN;}
-D lcm(D a,D b){R(a*b)/gcd(a,b);}
-U64 factorial(U64 n){U64 r=1;
-  WH(n>0)r*=n--;R r;}
-Vt*vfactorial(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(factorial((U64)fabs(xn)));R _NAN;}
-Vt*vlcm(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM&&yt==NUM)R Vnn(lcm(xn,yn));R _NAN;}
-Vt*vdouble(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(xn*2);R _NAN;}
-Vt*vreplicate(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM){Z k=fabs(xn);
-    Ar*r=An();
-    WH(k--)Ap(r,y);R Vna(r);}
-  R st->udf;}
-Vt*vreciprocal(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(1/xn);R _NAN;}
-Vt*vdivide(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM&&yt==NUM){D ny=yn;
-    if(ny==0)R INF;R Vnn(xn/ny);}
-  R _NAN;}
-D npower(D base,I n){if(n<0)R npower(1/base,-n);
-  elif(n==0)R 1.0;
-  elif(n==1)R base;
-  elif(n%2)R base*npower(base*base,n/2);
-  else R npower(base*base,n/2);}
-D nroot(D base,I n){if(n==1)R base;
-  elif(n<=0||base<0)R NAN;
-  else{D delta,x=base/n;
-    do{delta=(base/npower(x,n-1)-x)/n;
-      x+=delta;}WH(fabs(delta)>=1e-8);R x;}}
-Vt*vsqrt(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(sqrt(xn));R _NAN;}
-Vt*vroot(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM&&yt==NUM)R Vnn(nroot(yn,xn));R _NAN;}
-Vt*vhalve(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(xn/2);R _NAN;}
-Vt*vidivide(St*st,vt*self,Vt*x,Vt*y){if((xt==NUM||xt==CHAR)&&(yt==NUM||yt==CHAR)){D a=Vnum(x);
-    D b=Vnum(y);
-    if(xt==CHAR||yt==CHAR)R b==0?st->udf:Vnc(fabs(trunc(a/b)));
-    if(b==0)R INF;R Vnn(trunc(a/b));}
-  R _NAN;}
-Vt*venlist(St*st,vt*self,Vt*x);
-Vt*vpred(St*st,vt*self,Vt*x);
-Vt*vrange(St*st,vt*self,Vt*x,Vt*y);
-Vt*venum(St*st,vt*self,Vt*x){if(Veq(x,NUMS[1]))R venlist(st,N,NUMS[0]);
-  elif(Veq(x,NUMS[0]))R st->unit;R vrange(st,self,NUMS[0],vpred(st,self,x));}
-Vt*vmod(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM&&yt==NUM){D ny=yn;
-    if(ny==0)R _NAN;R Vnn(fmod(xn,ny));}
-  R _NAN;}
-Vt*vtake(St*st,vt*self,Vt*x,Vt*y);
-Vt*vdrop(St*st,vt*self,Vt*x,Vt*y);
-B spnp(D v){R isnan(v)||v==INFINITY||v==-INFINITY;}
-Vt*vodometer(St*st,vt*self,Vt*x){if(xt!=ARRAY)x=venlist(st,N,x);
-  elif(xal<2)R st->udf;
-  Z p=1;
-  Z xl=xal;
-  for(Z i=0;i<xl;i++){Vt*it=xad[i];
-    if(it->tag!=NUM||spnp(it->val.number))R st->udf;
-    p*=(Z)(it->val.number);}
-  if(p<1)R st->unit;
-  uint64_t*lims=maa(SO(U64)*xl);
-  for(Z i=0;i<xl;i++)lims[i]=(Z)(((Vt*)xad[i])->val.number);
-  uint64_t**z=ma(SO(uint64_t*)*p);
-  for(Z i=0;i<p;i++)z[i]=maa(SO(U64)*xl);
-  for(Z i=0;i<p-1;i++){uint64_t*r=z[i];
-    uint64_t*s=z[i+1];
-    B carry=T;
-    for(Z j=0;j<xl;j++){U64 a=xl-1-j;
-      s[a]=r[a];
-      if(carry){s[a]++;
-        carry=F;}
-      if(s[a]>=lims[a]){s[a]=0;
-        carry=T;}}}
-  FR(lims);
-  Ar*r=Ank(p);
-  for(Z i=0;i<p;i++){Ar*rw=Ank(xl);
-    for(Z j=0;j<xl;j++)rw->data[j]=Vnn(z[i][j]);
-    r->data[i]=Vna(rw);
-    FR(z[i]);}
-  FR(z);R Vna(r);}
-Vt*vchunks(St*st,vt*self,Vt*x,Vt*y){if(xt!=NUM)R st->udf;
-  if(yt!=ARRAY)y=venlist(st,N,y);
-  elif(!yad)R y;
-  Ar*r=An();
-  Z cl=fabs(xn);
-  for(Z i=0;i<yal;i+=cl)Ap(r,vtake(st,N,Vnn(cl),vdrop(st,N,Vnn(i),y)));R Vna(r);}
-Vt*vexp(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(exp(xn));R _NAN;}
-Vt*vpower(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM&&yt==NUM)R Vnn(pow(xn,yn));R _NAN;}
-Vt*vnlog(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(log(xn));R _NAN;}
-Vt*vlog(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM&&yt==NUM)R Vnn(log(yn)/log(xn));R _NAN;}
-I bits_needed(U32 value){I bits=0;
-  for(I bit_test=16;bit_test>0;bit_test>>=1){if(value>>bit_test!=0){bits+=bit_test;
-      value>>=bit_test;}}
-  R bits+value;}
-Vt*vbits(St*st,vt*self,Vt*x){if(xt==NUM){I n=xn;
-    I bk=bits_needed(n);
-    Ar*r=Ank(bk);
-    for(I i=0;i<bk;i++)if((n &(1<<i))>>i)r->data[i]=NUMS[1];
-      else r->data[i]=NUMS[0];R Vna(r);}
-  R st->udf;}
-Vt*vreverse(St*st,vt*self,Vt*x);
-Vt*vbase(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM&&yt==NUM){Z v=fabs(yn);
-    Z b=fabs(xn);
-    if(b<2)R st->udf;
-    Ar*r=An();
-    WH(v>0){Ap(r,Vnn(v%b));
-      v/=b;}
-    R vreverse(st,N,Vna(r));}
-  R st->udf;}
-SZ indexOf(Ar*l,Vt*x){if(!l->data)return-1;
-  for(Z i=0;i<l->length;i++)if(Veq(l->data[i],x))R i;
-  return-1;}
-Vt*vgroup(St*st,vt*self,Vt*x){if(xt!=ARRAY)x=venlist(st,N,x);
-  elif(!xad)R x;
-  Ar*r=An();
-  Ar*is=An();
-  for(Z i=0;i<xal;i++){Vt*v=xad[i];
-    SZ n=indexOf(is,v);
-    if(n<0){Ap(r,venlist(st,N,Vnn(i)));
-      Ap(is,v);}else{Vt*tmp=Ai(r,n);
-      Ap(tmp->val.array,Vnn(i));}}
-  FR(is->data);
-  FR(is);R Vna(r);}
-Vt*vbuckets(St*st,vt*self,Vt*x,Vt*y){if(xt!=ARRAY)x=venlist(st,N,x);
-  elif(!xad)R y;
-  if(yt!=ARRAY)y=venlist(st,N,x);
-  elif(!yad)R y;
-  Ar*r=An();
-  Z mx=0;
-  for(Z i=0;i<xal;i++){Vt*v=xad[i];
-    if(v->tag!=NUM)BR;
-    SZ j=vn;
-    if(j>=0&&j>mx)mx=j;}
-  for(Z i=0;i<mx+1;i++)Ap(r,An());
-  if(!r->data){FR(r);R st->unit;}
-  for(Z i=0;i<xal;i++){if(i>=yal)BR;
-    Vt*v=xad[i];
-    if(v->tag!=NUM)BR;
-    SZ j=vn;
-    if(j>=0){Ar*b=Ai(r,j);
-      if(b)Ap(b,yad[i]);}}
-  if(xal<yal){Ar*lb=An();
-    for(Z i=xal;i<yal;i++)Ap(lb,yad[i]);
-    Ap(r,lb);}
-  for(Z i=0;i<r->length;i++)r->data[i]=Vna(r->data[i]);R Vna(r);}
-Vt*vequals(St*st,vt*self,Vt*x,Vt*y){R Veq(x,y)?NUMS[1]:NUMS[0];}
-Vt*vpermute(St*st,vt*self,Vt*x){if(xt!=ARRAY||xal<2)R x;
-  Ar*permutation=Ac(xa);
-  Z length=permutation->length;
-  Ar*result=An();
-  Ap(result,Ac(permutation));
-  Ar*c=An();
-  for(Z i=0;i<length;i++){Z*n=maa(SO(Z));
-    Ap(c,n);}
-  Z k;
-  Ar*p;
-  Z i=0;
-  WH(i<length){Z*n=Ai(c,i);
-    if((*n)<i){k=i%2&&(*n);
-      p=Ai(permutation,i);
-      As(permutation,i,Ai(permutation,k));
-      As(permutation,k,p);
-      *n=(*n)+1;
-      i=1;
-      Ap(result,Ac(permutation));}else{*n=0;
-      i++;}}
-  for(Z i=0;i<c->length;i++)FR(c->data[i]);
-  FR(c->data);
-  FR(c);
-  FR(permutation->data);
-  FR(permutation);
-  for(Z i=0;i<result->length;i++)result->data[i]=Vna(result->data[i]);R Vna(result);}
-Vt*voccurences(St*st,vt*self,Vt*x){if(xt!=ARRAY)x=venlist(st,N,x);
-  elif(!xad)R x;
-  Ar*table=An();
-  Ar*r=An();
-  for(Z i=0;i<xal;i++){B f=F;
-    Vt*it=xad[i];
-    for(Z j=0;j<table->length;j++){Ar*p=table->data[j];
-      if(Veq(p->data[0],it)){Z*n=p->data[1];
-        *n=(*n)+1;
-        Ap(r,Vnn(*n));
-        f=T;BR;}}
-    if(!f){Ar*p=Ank(2);
-      p->data[0]=it;
-      Z*n=maa(SO(Z));
-      p->data[1]=n;
-      Ap(table,p);
-      Ap(r,NUMS[0]);}}
-  for(Z i=0;i<table->length;i++){Ar*p=table->data[i];
-    FR(p->data[1]);
-    FR(p->data);
-    FR(p);}
-  FR(table->data);
-  FR(table);R Vna(r);}
-Vt*vmask(St*st,vt*self,Vt*x,Vt*y){if(xt!=ARRAY)x=venlist(st,N,x);
-  elif(!xad)R x;
-  if(yt!=ARRAY)y=venlist(st,N,y);
-  Ar*r=An();
-  Vt*l=Vnn(yal);
-  Z n=0;
-  Z k=xal;
-  for(Z i=0;i<k;i++){Vt*s=vtake(st,N,l,vdrop(st,N,Vnn(i),x));
-    if(Veq(s,y)){n++;
-      for(Z j=0;j<l->val.number;j++,i++)Ap(r,Vnn(n));
-      i--;}else Ap(r,NUMS[0]);}
-  R Vna(r);}
-Vt*vclassify(St*st,vt*self,Vt*x){if(xt!=ARRAY)x=venlist(st,N,x);
-  elif(!xad)R x;
-  Ar*table=An();
-  Ar*r=An();
-  for(Z i=0;i<xal;i++){B f=F;
-    Vt*it=xad[i];
-    for(Z j=0;j<table->length;j++){Ar*p=table->data[j];
-      if(Veq(p->data[0],it)){Z*n=p->data[1];
-        Ap(r,Vnn(*n));
-        f=T;BR;}}
-    if(!f){Ar*p=Ank(2);
-      p->data[0]=it;
-      Z*n=maa(SO(Z));
-      *n=i++;
-      p->data[1]=n;
-      Ap(table,p);
-      Ap(r,Vnn(*n));}}
-  for(Z i=0;i<table->length;i++){Ar*p=table->data[i];
-    FR(p->data[1]);
-    FR(p->data);
-    FR(p);}
-  FR(table->data);
-  FR(table);R Vna(r);}
-Vt*vunbits(St*st,vt*self,Vt*x){if(xt!=ARRAY)x=venlist(st,N,x);
-  I n=0;
-  for(Z i=0;i<xal;i++){if(VTp(xad[i]))n|=(int)1<<(int)i;
-    else n &=~((int)1<<(int)i);}
-  R Vnn(n);}
-Vt*vunbase(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM){Z b=fabs(xn);
-    if(b<2)R st->udf;
-    if(yt!=ARRAY)y=venlist(st,N,y);
-    Z n=0;
-    if(!yad)R st->udf;
-    for(Z i=0;i<yal;i++){Vt*v=yad[i];
-      if(v->tag!=NUM)BR;
-      Z k=fabs(vn);
-      n=n*b+k;}
-    R Vnn(n);}
-  R st->udf;}
-Vt*vnot(St*st,vt*self,Vt*x){R VTp(x)?NUMS[0]:NUMS[1];}
-Vt*vnot_equals(St*st,vt*self,Vt*x,Vt*y){R !Veq(x,y)?NUMS[1]:NUMS[0];}
-Vt*vpred(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(xn-1);
-  elif(xt==CHAR)R Vnc(x->val._char-1);R _NAN;}
-Vt*vless(St*st,vt*self,Vt*x,Vt*y){if((xt==NUM||xt==CHAR)&&(yt==NUM||yt==CHAR)){if(Vnum(x)<Vnum(y))R NUMS[1];R NUMS[0];}
-  R _NAN;}
-Vt*vfloor(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(floor(xn));R _NAN;}
-I _compare_up(cP a,cP b){Vt*x=(*(Ar**)a)->data[0];
-  Vt*y=(*(Ar**)b)->data[0];
-  if((xt==NUM||xt==CHAR)&&(yt==NUM||yt==CHAR)){if(Vnum(x)>Vnum(y))R 1;
-    elif(Vnum(x)<Vnum(y))return-1;R 0;}
-  R 0;}
-I _compare_down(cP a,cP b){Vt*x=(*(Ar**)a)->data[0];
-  Vt*y=(*(Ar**)b)->data[0];
-  if((xt==NUM||xt==CHAR)&&(yt==NUM||yt==CHAR)){if(Vnum(x)>Vnum(y))return-1;
-    elif(Vnum(x)<Vnum(y))R 1;R 0;}
-  R 0;}
-Vt*_grade(Vt*x,B down){if(xt!=ARRAY||xal<2)R x;
-  Ar*ps=Ank(xal);
-  for(Z i=0;i<xal;i++){Ar*p=Ank(2);
-    p->data[0]=xad[i];
-    p->data[1]=Vnn(i);
-    ps->data[i]=p;}
-  qsort(ps->data,ps->length,SO(P ),down?_compare_down:_compare_up);
-  for(Z i=0;i<ps->length;i++){Ar*p=ps->data[i];
-    ps->data[i]=p->data[1];
-    FR(p->data);
-    FR(p);}
-  R Vna(ps);}
-Vt*vgradedown(St*st,vt*self,Vt*x){R _grade(x,T);}
-Vt*vnudge_left(St*st,vt*self,Vt*x,Vt*y){if(yt!=ARRAY)R venlist(st,N,x);
-  elif(!yad)R y;
-  elif(yal<2)R venlist(st,N,x);
-  Ar*r=An();
-  for(Z i=1;i<yal;i++)Ap(r,yad[i]);
-  Ap(r,x);R Vna(r);}
-Vt*vlesseq(St*st,vt*self,Vt*x,Vt*y){if(Veq(x,y))R NUMS[1];
-  if((xt==NUM||xt==CHAR)&&(yt==NUM||yt==CHAR)){if(Vnum(x)<Vnum(y))R NUMS[1];R NUMS[0];}
-  R _NAN;}
-Vt*vsucc(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(xn+1);
-  elif(xt==CHAR)R Vnc(x->val._char+1);R _NAN;}
-Vt*vceil(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(ceil(xn));R _NAN;}
-Vt*vgreater(St*st,vt*self,Vt*x,Vt*y){if((xt==NUM||xt==CHAR)&&(yt==NUM||yt==CHAR)){if(Vnum(x)>Vnum(y))R NUMS[1];R NUMS[0];}
-  R _NAN;}
-Vt*vgreatereq(St*st,vt*self,Vt*x,Vt*y){if(Veq(x,y))R NUMS[1];
-  if((xt==NUM||xt==CHAR)&&(yt==NUM||yt==CHAR)){if(Vnum(x)>Vnum(y))R NUMS[1];R NUMS[0];}
-  R _NAN;}
-Vt*vgradeup(St*st,vt*self,Vt*x){R _grade(x,F);}
-Vt*vnudge_right(St*st,vt*self,Vt*x,Vt*y){if(yt!=ARRAY)R venlist(st,N,x);
-  elif(!yad)R y;
-  elif(yal<2)R venlist(st,N,x);
-  Ar*r=An();
-  Ap(r,x);
-  for(Z i=0;i<yal-1;i++)Ap(r,yad[i]);R Vna(r);}
-Vt*venlist(St*st,vt*self,Vt*x){Ar*l=An();
-  Ap(l,x);R Vna(l);}
-Vt*venpair(St*st,vt*self,Vt*x,Vt*y);
-Vt*vjoin(St*st,vt*self,Vt*x,Vt*y){Ar*l;
-  if(xt==ARRAY&&yt==ARRAY){if(!xad&&!yad)R st->unit;
-    elif(!xad)R y;
-    elif(!yad)R x;
-    l=Ank(xal+yal);
-    Z lp=0;
-    for(Z i=0;i<xal;i++)l->data[lp++]=xad[i];
-    for(Z i=0;i<yal;i++)l->data[lp++]=yad[i];}elif(xt==ARRAY&&yt!=ARRAY){if(!xad)R venlist(st,N,y);
-    l=Ank(xal+1);
-    Z lp=0;
-    for(Z i=0;i<xal;i++)l->data[lp++]=xad[i];
-    l->data[lp++]=y;}elif(xt!=ARRAY&&yt==ARRAY){if(!yad)R venlist(st,N,x);
-    l=Ank(yal+1);
-    Z lp=0;
-    l->data[lp++]=x;
-    for(Z i=0;i<yal;i++)l->data[lp++]=yad[i];}else R venpair(st,N,x,y);R Vna(l);}
-Vt*venpair(St*st,vt*self,Vt*x,Vt*y){Ar*l=Ank(2);
-  l->data[0]=x;
-  l->data[1]=y;R Vna(l);}
-Vt*vselfref1(St*st,vt*self,Vt*x){vt*v;
-  if(st->args->data)v=Ai(Ai(st->args,-1),-1);
-  elif(st->selfrefs->data)v=Ai(st->selfrefs,-1);
-  else R st->udf;R eR(st,v,x,0,v->rank[0]);}
-Vt*vselfref2(St*st,vt*self,Vt*x,Vt*y){vt*v;
-  if(st->args->data)v=Ai(Ai(st->args,-1),-1);
-  elif(st->selfrefs->data)v=Ai(st->selfrefs,-1);
-  else R st->udf;R tgth(st,v,x,y,0,0,v->rank[1],v->rank[2]);}
-Vt*vtake(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM){if(yt!=ARRAY){if(xn==0)R st->unit;
-      else R x;}
-    if(xn==0||!yad)R st->unit;
-    B rev=xn<0;
-    Z k=(Z)fabs(xn);
-    Ar*r=Ank(yal<k?yal:k);
-    Z p=0;
-    if(rev)for(SZ i=k;i>0;i--){Vt*v=Ai(ya,-i);
-        if(!v)CN;
-        r->data[p++]=v;}
-    else for(Z i=0;i<yal&&k;i++,k--)r->data[p++]=yad[i];R Vna(r);}
-  R st->udf;}
-Vt*vwhere(St*st,vt*self,Vt*x){if(xt!=ARRAY)x=venlist(st,N,x);
-  elif(!xad)R x;
-  Ar*r=An();
-  for(Z i=0;i<xal;i++){Vt*a=xad[i];
-    if(a->tag!=NUM)BR;
-    Z k=fabs(a->val.number);
-    for(Z j=0;j<k;j++)Ap(r,Vnn(i));}
-  R Vna(r);}
-Vt*vcopy(St*st,vt*self,Vt*x,Vt*y){if(xt!=ARRAY)x=venlist(st,N,x);
-  if(yt!=ARRAY)y=venlist(st,N,y);
-  Ar*tx=xa;
-  Ar*ty=ya;
-  if(!tx->data||!ty->data)R st->unit;
-  Ar*r=An();
-  for(Z i=0;i<tx->length;i++){Vt*a=tx->data[i];
-    Vt*b=ty->data[i>=ty->length?ty->length-1:i];
-    if(b->tag!=NUM)BR;
-    Z k=fabs(b->val.number);
-    for(Z i=0;i<k;i++)Ap(r,a);}
-  R Vna(r);}
-Vt*vnub(St*st,vt*self,Vt*x){if(xt!=ARRAY||!xad)R x;
-  Ar*n=Ank(xal);
-  Ar*r=An();
-  for(Z i=0;i<xal;i++){B u=T;
-    for(Z j=0;j<r->length;j++)if(Veq(xad[i],r->data[j])){u=F;BR;}
-    if(u)Ap(r,xad[i]);
-    n->data[i]=u?NUMS[1]:NUMS[0];}
-  FR(r->data);
-  FR(r);R Vna(n);}
-Vt*vdrop(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM){if(yt!=ARRAY){if(xn==0)R y;
-      else R st->unit;}
-    if(xn==0)R y;
-    if(!yad)R st->unit;
-    B rev=xn<0;
-    Z k=(Z)fabs(xn);
-    if(k>=yal)R st->unit;
-    if(rev){Z l=yal;
-      if(k>=l)R st->unit;R vtake(st,N,Vnn(l-k),y);}
-    Ar*r=Ank(yal-k);
-    Z rp=0;
-    for(Z i=k;i<yal;i++)r->data[rp++]=yad[i];R Vna(r);}
-  R st->udf;}
-Vt*vunique(St*st,vt*self,Vt*x){if(xt!=ARRAY||!xad)R x;
-  Ar*r=An();
-  for(Z i=0;i<xal;i++){B u=T;
-    for(Z j=0;j<r->length;j++)if(Veq(xad[i],r->data[j])){u=F;BR;}
-    if(u)Ap(r,xad[i]);}
-  R Vna(r);}
-Vt*vfind(St*st,vt*self,Vt*x,Vt*y){if(yt!=ARRAY)y=venlist(st,self,y);
-  elif(!yad)R st->unit;
-  Ar*r=An();
-  for(Z i=0;i<yal;i++)if(Veq(yad[i],x))Ap(r,Vnn(i));R Vna(r);}
-Vt*vindexof(St*st,vt*self,Vt*x,Vt*y){if(yt!=ARRAY)y=venlist(st,self,y);
-  elif(!yad)R st->unit;
-  SZ n=indexOf(ya,x);
-  if(n<0)n=yal;R Vnn(n);}
-Vt*vcount(St*st,vt*self,Vt*x){if(xt!=ARRAY)R NUMS[1];R Vnn(xal);}
-V flatten(Vt*x,Ar*r){if(xt==ARRAY)for(Z i=0;i<xal;i++)flatten(xad[i],r);
-  else Ap(r,x);}
-Vt*vflatten(St*st,vt*self,Vt*x){if(xt!=ARRAY||!xad)R x;
-  Ar*r=An();
-  flatten(x,r);R Vna(r);}
-Vt*vminand(St*st,vt*self,Vt*x,Vt*y){if((xt==NUM||xt==CHAR)&&(yt==NUM||yt==CHAR)){if(Vnum(x)<Vnum(y))R x;R y;}
-  R _NAN;}
-Vt*vreverse(St*st,vt*self,Vt*x){if(xt!=ARRAY)R x;
-  if(xal<2)R x;
-  Ar*r=Ank(xal);
-  Z rp=0;
-  for(SZ i=xal-1;i>=0;i--)r->data[rp++]=xad[i];R Vna(r);}
-Vt*vmaxor(St*st,vt*self,Vt*x,Vt*y){if((xt==NUM||xt==CHAR)&&(yt==NUM||yt==CHAR)){if(Vnum(x)>Vnum(y))R x;R y;}
-  R _NAN;}
-Vt*vrotate(St*st,vt*self,Vt*x,Vt*y){if(yt!=ARRAY||yal<2)R x;
-  if(xt!=NUM)R st->udf;
-  B rev=xn<0;
-  Z k=fabs(xn);
-  Ar*r=Ac(ya);
-  for(Z i=0;i<k;i++){Vt*v;
-    if(rev){v=r->data[0];
-      for(Z j=0;j<r->length-1;j++)r->data[j]=r->data[j+1];
-      r->data[r->length-1]=v;}else{v=r->data[r->length-1];
-      for(Z j=r->length-1;j>0;j--)r->data[j]=r->data[j-1];
-      r->data[0]=v;}}
-  R Vna(r);}
-Vt*vwindows(St*st,vt*self,Vt*x,Vt*y){if(yt!=ARRAY)y=venlist(st,N,y);
-  elif(!yad)R y;
-  Z k=fabs(xn);
-  Z l=yal;
-  Ar*r=An();
-  for(Z i=0;i<l;i++){if(i+k>l)BR;
-    Ap(r,vtake(st,N,Vnn(k),vdrop(st,N,Vnn(i),y)));}
-  R Vna(r);}
-Z depthOf(Vt*x,Z d){if(xt==ARRAY){if(!xad)R 0;
-    for(Z i=0;i<xal;i++){Z d2=depthOf(xad[i],d+1);
-      if(d2>d)d=d2;}
-    R d;}
-  R 0;}
-Vt*vdepth(St*st,vt*self,Vt*x){R Vnn(depthOf(x,1));}
-Vt*vround(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(round(xn));R _NAN;}
-Vt*vabs(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(fabs(xn));R _NAN;}
-Vt*vtail(St*st,vt*self,Vt*x);
-Vt*vat(St*st,vt*self,Vt*x,Vt*y){if(yt!=NUM)R st->udf;
-  if(xt!=ARRAY){if(yn>-1&&yn<1)R x;
-    else R st->udf;}
-  if(!xad)R st->nil;
-  Vt*v=Ai(xa,(SZ)yn);
-  if(!v)R st->udf;R v;}
-Vt*vmember(St*st,vt*self,Vt*x,Vt*y){if(yt!=ARRAY)y=venlist(st,self,y);
-  elif(!yad)R NUMS[0];
-  for(Z i=0;i<yal;i++)if(Veq(yad[i],x))R NUMS[1];R NUMS[0];}
-Vt*vshuffle(St*st,vt*self,Vt*x){if(xt!=ARRAY)x=venlist(st,self,x);
-  elif(!xad)R x;
-  Ar*r=Ac(xa);
-  for(Z i=0;i<r->length;i++){Z j=rand()%r->length;
-    Vt*tmp=r->data[i];
-    r->data[i]=r->data[j];
-    r->data[j]=tmp;}
-  R Vna(r);}
-Vt*vhead(St*st,vt*self,Vt*x){R vtake(st,N,NUMS[2],x);}
-Vt*vbin(St*st,vt*self,Vt*x,Vt*y){if(xt!=ARRAY)x=venlist(st,self,x);
-  elif(!xad)R x;
-  if(yt!=ARRAY)y=venlist(st,self,x);
-  elif(!yad)R y;
-  Z xl=xal;
-  Ar*bins=An();
-  for(Z i=0;i<xl;i++){D s;
-    D e;
-    Vt*vs=xad[i];
-    if(vs->tag==NUM)s=vs->val.number;
-    elif(vs->tag==CHAR)s=vs->val._char;
-    else R st->udf;
-    Vt*ve=
-        i==xl-1?Vnn(s+1):xad[i+1];
-    if(ve->tag==NUM)e=fabs(ve->val.number);
-    elif(ve->tag==CHAR)e=ve->val._char;
-    else R st->udf;
-    if(bins->data){Ar*pp=Ai(bins,-1);
-      D*pe=pp->data[0];
-      if(s<=(*pe))R st->udf;}
-    D*sn=ma(SO(D));
-    *sn=s;
-    D*en=ma(SO(D));
-    *en=e;
-    Ar*p=An();
-    Ap(p,sn);
-    Ap(p,en);
-    Ap(bins,p);}
-  Z bl=bins->length;
-  Ar*r=An();
-  Z yl=yal;
-  for(Z i=0;i<yl;i++){Vt*it=yad[i];
-    D itv;
-    if(it->tag==NUM)itv=it->val.number;
-    elif(it->tag==CHAR)itv=it->val._char;
-    else R st->udf;
-    Ar*b=bins->data[0];
-    D*s=b->data[0];
-    if(itv<(*s)){Ap(r,NNUMS[0]);CN;}
-    b=Ai(bins,-1);
-    s=b->data[1];
-    if(itv>=(*s)){Ap(r,Vnn(bl-1));CN;}
-    D v=NAN;
-    for(Z j=0;j<bl;j++){b=bins->data[j];
-      D*s=b->data[0];
-      D*e=b->data[1];
-      if(itv>=(*s)&&itv<(*e)){v=j;BR;}}
-    if(!isnan(v))Ap(r,Vnn(v));}
-  for(Z j=0;j<bl;j++){Ar*b=bins->data[j];
-    FR(b->data[0]);
-    FR(b->data[1]);
-    FR(b->data);
-    FR(b);}
-  FR(bins->data);
-  FR(bins);R Vna(r);}
-Vt*vtail(St*st,vt*self,Vt*x){if(xt!=ARRAY)R x;
-  if(!xad)R st->udf;R Ai(xa,-1);}
-Vt*vcut(St*st,vt*self,Vt*x,Vt*y){if(xt!=ARRAY)x=venlist(st,self,x);
-  elif(!xad)R x;
-  if(yt!=ARRAY)y=venlist(st,self,x);
-  elif(!yad)R x;
-  if(xal!=2)R st->udf;
-  Vt*vs=xad[0];
-  Vt*ve=xad[1];
-  if(vs->tag!=NUM||ve->tag!=NUM)R st->udf;
-  Z s=fabs(vs->val.number);
-  Z e=fabs(ve->val.number);
-  Ar*r=An();
-  Z l=yal;
-  Ar*pa=An();
-  for(Z i=s;i<e&&i<l;i++){Vt*v=Ai(ya,i);
-    if(!v)BR;
-    Ap(pa,v);}
-  Ar*pb=An();
-  for(Z i=e;i<l;i++){Vt*v=Ai(ya,i);
-    if(!v)BR;
-    Ap(pb,v);}
-  Ap(r,Vna(pa));
-  Ap(r,Vna(pb));R Vna(r);}
-Vt*vprefixes(St*st,vt*self,Vt*x){if(xt!=ARRAY)x=venlist(st,N,x);
-  Ar*r=An();
-  for(Z i=0;i<xal;i++)Ap(r,vtake(st,N,Vnn(i),x));
-  Ap(r,x);R Vna(r);}
-Vt*vbehead(St*st,vt*self,Vt*x){R vdrop(st,N,NUMS[1],x);}
-Vt*vcurtail(St*st,vt*self,Vt*x){R vdrop(st,N,NNUMS[0],x);}
-Vt*vsuffixes(St*st,vt*self,Vt*x){if(xt!=ARRAY)x=venlist(st,N,x);
-  Ar*r=An();
-  for(Z i=0;i<xal;i++)Ap(r,vdrop(st,N,Vnn(i),x));
-  Ap(r,st->unit);R Vna(r);}
-Vt*vleft(St*st,vt*self,Vt*x,Vt*y){R x;}
-Vt*vsame(St*st,vt*self,Vt*x){R x;}
-Vt*vright(St*st,vt*self,Vt*x,Vt*y){R y;}
-Vt*vsymbol(St*st,vt*self,Vt*x){S s=Vstr(x);R Vny(s);}
-Vt*vapply1(St*st,vt*self,Vt*x,Vt*y){R apM(st,x,y);}
-Vt*vapply2(St*st,vt*self,Vt*x,Vt*y){if(yt!=ARRAY||yal<2)R st->udf;R apD(st,x,yad[0],yad[1]);}
-Vt*vshape(St*st,vt*self,Vt*x){if(xt!=ARRAY||!xad)R st->unit;
-  if(!Aap(xa))R venlist(st,N,vcount(st,N,x));
-  if(xal<2)R venlist(st,N,vshape(st,N,xad[0]));R venpair(st,N,vcount(st,N,x),vcount(st,N,xad[0]));}
-Vt*vreshape(St*st,vt*self,Vt*x,Vt*y){if(yt!=ARRAY)y=venlist(st,N,y);
-  elif(!yad)R y;
-  if(xt!=ARRAY)x=venlist(st,N,x);
-  elif(!xad)R st->unit;
-  Ar*r;
-  if(xal<2){Vt*a=xad[0];
-    if(a->tag!=NUM)R st->udf;
-    Z k=fabs(a->val.number);
-    Ar*t=An();
-    flatten(y,t);
-    r=Ank(k);
-    for(Z i=0;i<k;i++)r->data[i]=t->data[i%t->length];}elif(xal>1){Vt*a=xad[0];
-    if(a->tag!=NUM)R st->udf;
-    Vt*b=xad[1];
-    if(a->tag!=NUM)R st->udf;
-    Z k=fabs(a->val.number);
-    Z l=fabs(b->val.number);
-    y=vreshape(st,self,venlist(st,N,Vnn(k*l)),y);
-    r=An();
-    Z yp=0;
-    WH(k--){Ar*rw=An();
-      for(Z i=0;i<l;i++)Ap(rw,yad[yp++]);
-      Ap(r,Vna(rw));}}else R st->udf;R Vna(r);}
-Vt*vrepr(St*st,vt*self,Vt*x){S s=Vshow(x);
-  Ar*r=An();
-  for(Z i=0;i<strlen(s);i++)Ap(r,Vnc(s[i]));
-  FR(s);R Vna(r);}
-S format(S template,Ar*replaces){Bt*text=Bnew();
-  B skip=F;
-  Z ri=0;
-  Z tl=strlen(template);
-  Z rl=replaces->length;
-  for(Z i=0;i<tl;i++){C c=template[i];
-    if(skip){Bappend(text,c);
-      skip=F;CN;}
-    if(c=='_'){S s=Vshow(Ai(replaces,ri));
-      BappendS(text,s);
-      FR(s);
-      if(ri<rl-1)ri++;CN;}elif(c=='{'){Z bi=i;
-      Bt*n=Bnew();
+  }
+
+  return -1;
+}
+
+value_t *verb_group(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag != ARRAY)
+    x = verb_enlist(state, NULL, x);
+  else if (list_empty(x->val.array))
+    return x;
+
+  list_t *r = list_new();
+  list_t *is = list_new();
+
+  size_t i = 0;
+
+  list_t *t = x->val.array;
+  while (t) {
+    value_t *v = t->value;
+
+    ssize_t n = indexOf(is, v);
+    if (n < 0) {
+      list_push(r, verb_enlist(state, NULL, value_new_number(i)));
+
+      list_push(is, v);
+    } else {
+      value_t *tmp = list_index(r, n);
+
+      list_push(tmp->val.array, value_new_number(i));
+    }
+
+    t = t->next;
+    i++;
+  }
+
+  while (is) {
+    list_t *tmp = is->next;
+
+    GC_FREE(is);
+
+    is = tmp;
+  }
+
+  return value_new_array(r);
+}
+
+value_t *verb_buckets(interpreter_t *state, verb_t *self, value_t *x,
+                      value_t *y) {
+  if (x->tag != ARRAY)
+    x = verb_enlist(state, NULL, x);
+  else if (list_empty(x->val.array))
+    return y;
+
+  if (y->tag != ARRAY)
+    y = verb_enlist(state, NULL, x);
+  else if (list_empty(y->val.array))
+    return y;
+
+  list_t *r = list_new();
+  list_t *t = x->val.array;
+  size_t mx = 0;
+
+  while (t) {
+    value_t *v = t->value;
+    if (v->tag != NUMBER)
+      break;
+
+    ssize_t i = v->val.number;
+    if (i >= 0 && i > mx)
+      mx = i;
+
+    t = t->next;
+  }
+
+  for (size_t i = 0; i < mx+1; i++)
+    list_push(r, list_new());
+
+  if (list_empty(r)) {
+    GC_FREE(r);
+
+    return state->unit;
+  }
+
+  list_t *ty = y->val.array;
+
+  t = x->val.array;
+
+  while (t && ty) {
+    value_t *v = t->value;
+    if (v->tag != NUMBER)
+      break;
+
+    ssize_t i = v->val.number;
+    if (i >= 0) {
+      list_t *b = list_index(r, i);
+      if (b)
+        list_push(b, ty->value);
+    }
+
+    t = t->next; ty = ty->next;
+  }
+
+  if (ty) {
+    list_t *lb = list_new();
+    while (ty) {
+      list_push(lb, ty->value);
+
+      ty = ty->next;
+    }
+
+    list_push(r, lb);
+  }
+
+  t = r;
+  while (t) {
+    t->value = value_new_array(t->value);
+
+    t = t->next;
+  }
+
+  return value_new_array(r);
+}
+
+value_t *verb_equals(interpreter_t *state, verb_t *self, value_t *x,
+                     value_t *y) {
+  return value_equals(x, y) ? NUMS[1] : NUMS[0];
+}
+
+value_t *verb_permute(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag != ARRAY || list_empty(x->val.array) || !x->val.array->next)
+    return x;
+
+  list_t* permutation = list_copy(x->val.array);
+  size_t length = list_length(permutation);
+
+  list_t *result = list_new();
+  list_push(result, list_copy(permutation));
+
+  list_t *c = list_new();
+  for (size_t i = 0; i < length; i++) {
+    size_t *n = malloc_checked_atomic(sizeof(size_t));
+
+    list_push(c, n);
+  }
+
+  size_t k;
+  list_t *p;
+
+  size_t i = 0;
+  while (i < length) {
+    size_t *n = list_index(c, i);
+    if ((*n) < i) {
+      k = i % 2 && (*n);
+      p = list_index(permutation, i);
+      list_set(permutation, i, list_index(permutation, k));
+      list_set(permutation, k, p);
+
+      *n = (*n) + 1;
+      i = 1;
+      list_push(result, list_copy(permutation));
+    } else {
+      *n = 0;
       i++;
-      WH(i<tl&&template[i]!='}')Bappend(n,template[i++]);
-      if(i>=tl||template[i]!='}'){FR(Bread(n));
-        Bappend(text,'{');
-        i=bi;CN;}
-      S s=Bread(n);
-      SZ ind=atoi(s);
-      FR(s);
-      Vt*v=Ai(replaces,ind);
-      if(!v)CN;
-      s=Vshow(v);
-      BappendS(text,s);
-      FR(s);CN;}elif(c=='~'){skip=T;CN;}
-    Bappend(text,c);}
-  R Bread(text);}
-Vt*vformat(St*st,vt*self,Vt*x,Vt*y){if(yt!=ARRAY)y=venlist(st,N,x);
-  elif(!yad)R y;
-  S fmt=Vshow(x);
-  S s=format(fmt,ya);
-  FR(fmt);
-  Z z=strlen(s);
-  Ar*r=Ank(z);
-  for(Z i=0;i<z;i++)r->data[i]=CHARS[(int)s[i]];R Vna(r);}
-Vt*vinsert(St*st,vt*self,Vt*x,Vt*y){if(yt!=ARRAY)y=venlist(st,N,y);
-  elif(!yad)R y;
-  Ar*r=Ank(yal*2-1);
-  Z rp=0;
-  for(Z i=0;i<yal;i++){r->data[rp++]=yad[i];
-    if(i!=yal-1)r->data[rp++]=x;}
-  R Vna(r);}
-U64 fibonacci(U64 n){U64 a=0;
-  U64 b=1;
-  WH(n-->1){U64 t=a;
-    a=b;
-    b+=t;}
-  R b;}
-Vt*vfibonacci(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(fibonacci((U64)fabs(xn)));R _NAN;}
-Vt*viota(St*st,vt*self,Vt*x){if(Veq(x,NUMS[1]))R venlist(st,N,NUMS[1]);
-  elif(Veq(x,NUMS[0]))R st->unit;R vrange(st,self,NUMS[1],x);}
-Vt*vrange(St*st,vt*self,Vt*x,Vt*y){if((xt==NUM||xt==CHAR)&&(yt==NUM||yt==CHAR)){if(xt==NUM&&spnp(xn))R st->udf;
-    if(yt==NUM&&spnp(yn))R st->udf;
-    SZ s=Vnum(x);
-    SZ e=Vnum(y);
-    if(s==e)R venlist(st,N,x);
-    Z p=0;
-    Ar*r=Ank((s>e?s-e:e-s)+1);
-    if(s>e)for(SZ i=s;i>=e;i--){if(xt==CHAR||yt==CHAR)r->data[p++]=CHARS[i];
-        else r->data[p++]=Vnn(i);}
-    else for(SZ i=s;i<=e;i++){if(xt==CHAR||yt==CHAR)r->data[p++]=CHARS[i];
-        else r->data[p++]=Vnn(i);}
-    R Vna(r);}
-  R _NAN;}
-Vt*vdeal(St*st,vt*self,Vt*x){if(xt!=ARRAY)R x;
-  if(!xad)R st->udf;R xad[rand()%xal];}
-Vt*vroll(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM&&yt==NUM){Z k=fabs(xn);
-    Z d=fabs(yn);
-    Ar*r=Ank(k);
-    for(Z i=0;i<k;i++)r->data[i]=Vnn(rand()%d);R Vna(r);}
-  R st->udf;}
-Vt*vtype(St*st,vt*self,Vt*x){R NUMS[xt];}
-Vt*vcast(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM){I t=fabs(xn);
-    if(yt==t)R y;
-    SW(t){CS ARRAY:if(yt==SYM){S s=yY;
-        Z z=strlen(s);
-        Ar*r=Ank(z);
-        for(Z i=0;i<z;i++)r->data[i]=CHARS[(int)s[i]];R Vna(r);}BR;
-    CS NUM:if(yt==CHAR)R Vnn(y->val._char);
-      elif(yt==ARRAY&&yad&&Cap(ya)){Bt*buf=Bnew();
-        for(Z i=0;i<yal;i++)Bappend(buf,((Vt*)yad[i])->val._char);
-        S s=Bread(buf);
-        D r=strtod(s,N);
-        FR(s);R Vnn(r);}BR;
-    CS CHAR:if(yt==NUM)R Vnc(yn);BR;}}
-  R st->udf;}
-Vt*vprint(St*st,vt*self,Vt*x){S s=Vstr(x);
-  fprintf(stdout,"%s",s);
-  FR(s);R st->nil;}
-Vt*vprintln(St*st,vt*self,Vt*x){S s=Vstr(x);
-  fprintf(stdout,"%s\n",s);
-  FR(s);R st->nil;}
-Vt*vputch(St*st,vt*self,Vt*x){if(xt!=CHAR)R st->udf;
-  fputc(x->val._char,stdout);R st->nil;}
-Vt*vexit(St*st,vt*self,Vt*x){if(xt!=NUM)R st->udf;
-  I code=xn;
-  exit(code);R st->nil;}
-Vt*vread(St*st,vt*self,Vt*x){if(x==NUMS[0]){Bt*buf=Bnew();
-    Z size=0;
-    LOOP{I c=fgetc(stdin);
-      if(c<0)BR;
-      Bappend(buf,c);
-      size++;}
-    S s=Bread(buf);
-    Ar*r=Ank(size);
-    for(Z i=0;i<size;i++)r->data[i]=CHARS[(int)s[i]];
-    FR(s);R Vna(r);}elif(x==NUMS[1])R Vnc((UC)fgetc(stdin));
-  elif(x==NUMS[2]){C line[512];
-    if(!fgets(line,SO(line),stdin))R st->udf;
-    Z z=strlen(line);
-    Ar*r=Ank(z);
-    for(Z i=0;i<z;i++)r->data[i]=CHARS[(int)line[i]];R Vna(r);}
-  S path=Vstr(x);
-  FILE*fd=fopen(path,"rb");
-  if(!fd){FR(path);R st->udf;}
-  fseek(fd,0,SEEK_END);
-  Z size=ftell(fd);
-  fseek(fd,0,SEEK_SET);
-  UC*buf=ma(size+1);
-  size=fread(buf,SO(UC),size,fd);
+    }
+  }
+
+  while (c) {
+    list_t *tmp = c->next;
+    GC_FREE(c->value);
+    GC_FREE(c);
+
+    c = tmp;
+  }
+
+  while (permutation) {
+    list_t *tmp = permutation->next;
+    GC_FREE(permutation);
+
+    permutation = tmp;
+  }
+
+  list_t *t = result;
+  while (t) {
+    t->value = value_new_array(t->value);
+
+    t = t->next;
+  }
+
+  return value_new_array(result);
+}
+
+value_t *verb_occurences(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag != ARRAY)
+    x = verb_enlist(state, NULL, x);
+  else if (list_empty(x->val.array))
+    return x;
+
+  list_t *table = list_new();
+  list_t *r = list_new();
+
+  list_t *t = x->val.array;
+
+  while (t) {
+    bool f = false;
+
+    value_t *it = t->value;
+
+    list_t *tt = table;
+
+    if (!list_empty(tt))
+      while (tt) {
+        list_t *p = tt->value;
+
+        if (value_equals(p->value, it)) {
+          size_t *n = p->next->value;
+
+          *n = (*n) + 1;
+
+          list_push(r, value_new_number(*n));
+
+          f = true;
+
+          break;
+        }
+
+        tt = tt->next;
+      }
+
+    if (!f) {
+      list_t *p = list_new();
+      list_push(p, it);
+
+      size_t *n = malloc_checked_atomic(sizeof(size_t));
+      list_push(p, n);
+
+      list_push(table, p);
+
+      list_push(r, NUMS[0]);
+    }
+
+    t = t->next;
+  }
+
+  if (!list_empty(table)) {
+    t = table;
+
+    while (t) {
+      list_t *tmp = t->next;
+      list_t *p = t->value;
+
+      GC_FREE(p->next->value);
+      GC_FREE(p->next);
+      GC_FREE(p);
+
+      GC_FREE(t);
+
+      t = tmp;
+    }
+  }
+
+  return value_new_array(r);
+}
+
+value_t *verb_mask(interpreter_t *state, verb_t *self, value_t *x,
+                   value_t *y) {
+  if (x->tag != ARRAY)
+    x = verb_enlist(state, NULL, x);
+  else if (list_empty(x->val.array))
+    return x;
+
+  if (y->tag != ARRAY)
+    y = verb_enlist(state, NULL, y);
+
+  list_t *r = list_new();
+
+  value_t *l = value_new_number(list_length(y->val.array));
+
+  size_t n = 0;
+
+  size_t k = list_length(x->val.array);
+  for (size_t i = 0; i < k; i++) {
+    value_t *s = verb_take(state, NULL, l, verb_drop(state, NULL, value_new_number(i), x));
+    if (value_equals(s, y)) {
+      n++;
+
+      for (size_t j = 0; j < l->val.number; j++, i++)
+        list_push(r, value_new_number(n));
+
+      i--;
+    } else list_push(r, NUMS[0]);
+  }
+
+  return value_new_array(r);
+}
+
+value_t *verb_classify(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag != ARRAY)
+    x = verb_enlist(state, NULL, x);
+  else if (list_empty(x->val.array))
+    return x;
+
+  list_t *table = list_new();
+  list_t *r = list_new();
+
+  list_t *t = x->val.array;
+
+  size_t i = 0;
+
+  while (t) {
+    bool f = false;
+
+    value_t *it = t->value;
+
+    list_t *tt = table;
+
+    if (!list_empty(tt))
+      while (tt) {
+        list_t *p = tt->value;
+
+        if (value_equals(p->value, it)) {
+          size_t *n = p->next->value;
+
+          list_push(r, value_new_number(*n));
+
+          f = true;
+
+          break;
+        }
+
+        tt = tt->next;
+      }
+
+    if (!f) {
+      list_t *p = list_new();
+      list_push(p, it);
+
+      size_t *n = malloc_checked_atomic(sizeof(size_t));
+      *n = i++;
+
+      list_push(p, n);
+
+      list_push(table, p);
+
+      list_push(r, value_new_number(*n));
+    }
+
+    t = t->next;
+  }
+
+  if (!list_empty(table)) {
+    t = table;
+
+    while (t) {
+      list_t *tmp = t->next;
+      list_t *p = t->value;
+
+      GC_FREE(p->next->value);
+      GC_FREE(p->next);
+      GC_FREE(p);
+
+      GC_FREE(t);
+
+      t = tmp;
+    }
+  }
+
+  return value_new_array(r);
+}
+
+value_t *verb_unbits(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag != ARRAY)
+    x = verb_enlist(state, NULL, x);
+
+  int n = 0;
+  int i = 0;
+
+  list_t *t = x->val.array;
+  while (t) {
+    if (value_is_truthy(t->value))
+      n |= (int)1 << i;
+    else
+      n &= ~((int)1 << i);
+
+    t = t->next;
+    i++;
+  }
+
+  return value_new_number(n);
+}
+
+value_t *verb_unbase(interpreter_t *state, verb_t *self, value_t *x,
+                     value_t *y) {
+  if (x->tag == NUMBER) {
+    size_t b = fabs(x->val.number);
+    if (b < 2)
+      return state->udf;
+
+    if (y->tag != ARRAY)
+      y = verb_enlist(state, NULL, y);
+
+    size_t n = 0;
+
+    list_t *t = y->val.array;
+    if (list_empty(t))
+      return state->udf;
+
+    while (t) {
+      value_t *v = t->value;
+      if (v->tag != NUMBER)
+        break;
+
+      size_t k = fabs(v->val.number);
+
+      n = n * b + k;
+
+      t = t->next;
+    }
+
+    return value_new_number(n);
+  }
+
+  return state->udf;
+}
+
+value_t *verb_not(interpreter_t *state, verb_t *self, value_t *x) {
+  return value_is_truthy(x) ? NUMS[0] : NUMS[1];
+}
+
+value_t *verb_not_equals(interpreter_t *state, verb_t *self, value_t *x,
+                         value_t *y) {
+  return !value_equals(x, y) ? NUMS[1] : NUMS[0];
+}
+
+value_t *verb_pred(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag == NUMBER)
+    return value_new_number(x->val.number - 1);
+  else if (x->tag == CHAR)
+    return value_new_char(x->val._char - 1);
+
+  return _NAN;
+}
+
+value_t *verb_less(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if ((x->tag == NUMBER || x->tag == CHAR) &&
+      (y->tag == NUMBER || y->tag == CHAR)) {
+    if (get_numeric(x) < get_numeric(y))
+      return NUMS[1];
+
+    return NUMS[0];
+  }
+
+  return _NAN;
+}
+
+value_t *verb_floor(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag == NUMBER)
+    return value_new_number(floor(x->val.number));
+
+  return _NAN;
+}
+
+bool _compare_up(void *a, void *b) {
+  value_t *x = ((list_t *)a)->value;
+  value_t *y = ((list_t *)b)->value;
+
+  if ((x->tag == NUMBER || x->tag == CHAR) &&
+      (y->tag == NUMBER || y->tag == CHAR)) {
+    if (get_numeric(x) > get_numeric(y))
+      return true;
+
+    return false;
+  }
+
+  return false;
+}
+
+bool _compare_down(void *a, void *b) {
+  value_t *x = ((list_t *)a)->value;
+  value_t *y = ((list_t *)b)->value;
+
+  if ((x->tag == NUMBER || x->tag == CHAR) &&
+      (y->tag == NUMBER || y->tag == CHAR)) {
+    if (get_numeric(x) < get_numeric(y))
+      return true;
+
+    return false;
+  }
+
+  return false;
+}
+
+value_t *_grade(value_t *x, bool down) {
+  if (x->tag != ARRAY || list_empty(x->val.array) || !x->val.array->next)
+    return x;
+
+  size_t i = 0;
+
+  list_t *ps = list_new();
+  list_t *t = x->val.array;
+
+  while (t) {
+    list_t *p = list_new();
+    list_push(p, t->value);
+    list_push(p, value_new_number(i++));
+
+    list_push(ps, p);
+
+    t = t->next;
+  }
+
+  ps = list_sort(ps, down ? _compare_down : _compare_up);
+
+  t = ps;
+
+  while (t) {
+    list_t *p = t->value;
+
+    t->value = p->next->value;
+
+    GC_FREE(p->next);
+    GC_FREE(p);
+
+    t = t->next;
+  }
+
+  return value_new_array(ps);
+}
+
+value_t *verb_gradedown(interpreter_t *state, verb_t *self, value_t *x) {
+  return _grade(x, true);
+}
+
+value_t *verb_nudge_left(interpreter_t *state, verb_t *self, value_t *x,
+                         value_t *y) {
+  if (y->tag != ARRAY)
+    return verb_enlist(state, NULL, x);
+  else if (list_empty(y->val.array))
+    return y;
+  else if (!y->val.array->next)
+    return verb_enlist(state, NULL, x);
+
+  list_t *r = list_new();
+  list_t *t = y->val.array->next;
+  while (t) {
+    list_push(r, t->value);
+
+    t = t->next;
+  }
+
+  list_push(r, x);
+
+  return value_new_array(r);
+}
+
+value_t *verb_lesseq(interpreter_t *state, verb_t *self, value_t *x,
+                     value_t *y) {
+  if (value_equals(x, y))
+    return NUMS[1];
+
+  if ((x->tag == NUMBER || x->tag == CHAR) &&
+      (y->tag == NUMBER || y->tag == CHAR)) {
+    if (get_numeric(x) < get_numeric(y))
+      return NUMS[1];
+
+    return NUMS[0];
+  }
+
+  return _NAN;
+}
+
+value_t *verb_succ(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag == NUMBER)
+    return value_new_number(x->val.number + 1);
+  else if (x->tag == CHAR)
+    return value_new_char(x->val._char + 1);
+
+  return _NAN;
+}
+
+value_t *verb_ceil(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag == NUMBER)
+    return value_new_number(ceil(x->val.number));
+
+  return _NAN;
+}
+
+value_t *verb_greater(interpreter_t *state, verb_t *self, value_t *x,
+                      value_t *y) {
+  if ((x->tag == NUMBER || x->tag == CHAR) &&
+      (y->tag == NUMBER || y->tag == CHAR)) {
+    if (get_numeric(x) > get_numeric(y))
+      return NUMS[1];
+
+    return NUMS[0];
+  }
+
+  return _NAN;
+}
+
+value_t *verb_greatereq(interpreter_t *state, verb_t *self, value_t *x,
+                        value_t *y) {
+  if (value_equals(x, y))
+    return NUMS[1];
+
+  if ((x->tag == NUMBER || x->tag == CHAR) &&
+      (y->tag == NUMBER || y->tag == CHAR)) {
+    if (get_numeric(x) > get_numeric(y))
+      return NUMS[1];
+
+    return NUMS[0];
+  }
+
+  return _NAN;
+}
+
+value_t *verb_gradeup(interpreter_t *state, verb_t *self, value_t *x) {
+  return _grade(x, false);
+}
+
+value_t *verb_nudge_right(interpreter_t *state, verb_t *self, value_t *x,
+                          value_t *y) {
+  if (y->tag != ARRAY)
+    return verb_enlist(state, NULL, x);
+  else if (list_empty(y->val.array))
+    return y;
+  else if (!y->val.array->next)
+    return verb_enlist(state, NULL, x);
+
+  list_t *r = list_new();
+  list_push(r, x);
+
+  list_t *t = y->val.array;
+  while (t->next) {
+    list_push(r, t->value);
+
+    t = t->next;
+  }
+
+  return value_new_array(r);
+}
+
+value_t *verb_enlist(interpreter_t *state, verb_t *self, value_t *x) {
+  list_t *l = list_new();
+  list_push(l, x);
+
+  return value_new_array(l);
+}
+
+value_t *verb_join(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  list_t *l = list_new();
+
+  if (x->tag == ARRAY && !list_empty(x->val.array)) {
+    list_t *t = x->val.array;
+
+    while (t) {
+      list_push(l, t->value);
+      t = t->next;
+    }
+  } else
+    list_push(l, x);
+
+  if (y->tag == ARRAY && !list_empty(y->val.array)) {
+    list_t *t = y->val.array;
+
+    while (t) {
+      list_push(l, t->value);
+      t = t->next;
+    }
+  } else
+    list_push(l, y);
+
+  return value_new_array(l);
+}
+
+value_t *verb_enpair(interpreter_t *state, verb_t *self, value_t *x,
+                     value_t *y) {
+  list_t *l = list_new();
+  list_push(l, x);
+  list_push(l, y);
+
+  return value_new_array(l);
+}
+
+value_t *verb_selfref1(interpreter_t *state, verb_t *self, value_t *x) {
+  verb_t *v;
+
+  if (!list_empty(state->args))
+    v = list_index(list_index(state->args, -1), -1);
+  else if (!list_empty(state->selfrefs))
+    v = list_index(state->selfrefs, -1);
+  else
+    return state->udf;
+
+  return each_rank(state, v, x, 0, v->rank[0]);
+}
+
+value_t *verb_selfref2(interpreter_t *state, verb_t *self, value_t *x,
+                       value_t *y) {
+  verb_t *v;
+
+  if (!list_empty(state->args))
+    v = list_index(list_index(state->args, -1), -1);
+  else if (!list_empty(state->selfrefs))
+    v = list_index(state->selfrefs, -1);
+  else
+    return state->udf;
+
+  return together(state, v, x, y, 0, 0, v->rank[1], v->rank[2]);
+}
+
+value_t *verb_take(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if (x->tag == NUMBER) {
+    if (y->tag != ARRAY) {
+      if (x->val.number == 0)
+        return state->unit;
+      else return x;
+    }
+
+    if (x->val.number == 0 || list_empty(y->val.array))
+      return state->unit;
+
+    bool rev = x->val.number < 0;
+
+    size_t k = (size_t)fabs(x->val.number);
+
+    list_t *t = y->val.array;
+    list_t *r = list_new();
+
+    if (rev)
+      for (ssize_t i = k; i > 0; i--) {
+        value_t *v = list_index(t, -i);
+        if (!v)
+          continue;
+
+        list_push(r, v);
+      }
+    else
+      while (t && k) {
+        list_push(r, t->value);
+
+        t = t->next;
+        k--;
+      }
+
+    return value_new_array(r);
+  }
+
+  return state->udf;
+}
+
+value_t *verb_where(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag != ARRAY)
+    x = verb_enlist(state, NULL, x);
+  else if (list_empty(x->val.array))
+    return x;
+
+  list_t *r = list_new();
+  list_t *t = x->val.array;
+
+  size_t i = 0;
+
+  while (t) {
+    value_t *a = t->value;
+    if (a->tag != NUMBER)
+      break;
+
+    size_t k = fabs(a->val.number);
+
+    for (size_t j = 0; j < k; j++)
+      list_push(r, value_new_number(i));
+
+    t = t->next;
+    i++;
+  }
+
+  return value_new_array(r);
+}
+
+value_t *verb_copy(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if (x->tag != ARRAY)
+    x = verb_enlist(state, NULL, x);
+
+  if (y->tag != ARRAY)
+    y = verb_enlist(state, NULL, y);
+
+  list_t *tx = x->val.array;
+  list_t *ty = y->val.array;
+
+  if (list_empty(tx) || list_empty(ty))
+    return state->unit;
+
+  list_t *r = list_new();
+
+  while (tx) {
+    value_t *a = tx->value;
+    value_t *b = ty->value;
+
+    if (b->tag != NUMBER)
+      break;
+
+    size_t k = fabs(b->val.number);
+
+    for (size_t i = 0; i < k; i++)
+      list_push(r, a);
+
+    tx = tx->next;
+
+    if (ty->next)
+      ty = ty->next;
+  }
+
+  return value_new_array(r);
+}
+
+value_t *verb_nub(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag != ARRAY || list_empty(x->val.array))
+    return x;
+
+  list_t *n = list_new();
+  list_t *r = list_new();
+  list_t *t = x->val.array;
+  while (t) {
+    bool u = true;
+    list_t *t2 = r;
+
+    if (!list_empty(t2))
+      while (t2) {
+        if (value_equals(t->value, t2->value)) {
+          u = false;
+
+          break;
+        }
+
+        t2 = t2->next;
+      }
+
+    if (u)
+      list_push(r, t->value);
+
+    list_push(n, u ? NUMS[1] : NUMS[0]);
+
+    t = t->next;
+  }
+
+  while (r) {
+    list_t *tmp = r->next;
+
+    GC_FREE(r);
+
+    r = tmp;
+  }
+
+  return value_new_array(n);
+}
+
+value_t *verb_drop(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if (x->tag == NUMBER) {
+    if (y->tag != ARRAY) {
+      if (x->val.number == 0)
+        return y;
+      else return state->unit;
+    }
+
+    if (x->val.number == 0)
+      return y;
+
+    if (list_empty(y->val.array))
+      return state->unit;
+
+    bool rev = x->val.number < 0;
+
+    size_t k = (size_t)fabs(x->val.number);
+
+    list_t *t = y->val.array;
+
+    if (rev) {
+      size_t l = list_length(t);
+      if (k >= l)
+        return state->unit;
+
+      return verb_take(state, NULL, value_new_number(l - k), y);
+    }
+
+    list_t *r = list_new();
+
+    while (t && k) {
+      t = t->next;
+      k--;
+    }
+
+    while (t) {
+      list_push(r, t->value);
+
+      t = t->next;
+    }
+
+    return value_new_array(r);
+  }
+
+  return state->udf;
+}
+
+value_t *verb_unique(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag != ARRAY || list_empty(x->val.array))
+    return x;
+
+  list_t *r = list_new();
+  list_t *t = x->val.array;
+  while (t) {
+    bool u = true;
+    list_t *t2 = r;
+
+    if (!list_empty(t2))
+      while (t2) {
+        if (value_equals(t->value, t2->value)) {
+          u = false;
+
+          break;
+        }
+
+        t2 = t2->next;
+      }
+
+    if (u)
+      list_push(r, t->value);
+
+    t = t->next;
+  }
+
+  return value_new_array(r);
+}
+
+value_t *verb_find(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if (y->tag != ARRAY)
+    y = verb_enlist(state, self, y);
+  else if (list_empty(y->val.array))
+    return state->unit;
+
+  size_t i = 0;
+
+  list_t *r = list_new();
+  list_t *t = y->val.array;
+  while (t) {
+    if (value_equals(t->value, x))
+      list_push(r, value_new_number(i));
+
+    t = t->next;
+    i++;
+  }
+
+  return value_new_array(r);
+}
+
+value_t *verb_count(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag != ARRAY)
+    return NUMS[1];
+
+  return value_new_number(list_length(x->val.array));
+}
+
+void flatten(value_t *v, list_t *r) {
+  if (v->tag == ARRAY) {
+    list_t *t = v->val.array;
+    while (t) {
+      flatten(t->value, r);
+
+      t = t->next;
+    }
+  } else
+    list_push(r, v);
+}
+
+value_t *verb_flatten(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag != ARRAY || list_empty(x->val.array))
+    return x;
+
+  list_t *r = list_new();
+
+  flatten(x, r);
+
+  return value_new_array(r);
+}
+
+value_t *verb_minand(interpreter_t *state, verb_t *self, value_t *x,
+                     value_t *y) {
+  if ((x->tag == NUMBER || x->tag == CHAR) &&
+      (y->tag == NUMBER || y->tag == CHAR)) {
+    if (get_numeric(x) < get_numeric(y))
+      return x;
+
+    return y;
+  }
+
+  return _NAN;
+}
+
+value_t *verb_reverse(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag != ARRAY)
+    return x;
+
+  list_t *t = x->val.array;
+  if (list_empty(t))
+    return x;
+
+  list_t *r = list_new();
+  for (ssize_t i = list_length(t) - 1; i >= 0; i--)
+    list_push(r, list_index(t, i));
+
+  return value_new_array(r);
+}
+
+value_t *verb_maxor(interpreter_t *state, verb_t *self, value_t *x,
+                    value_t *y) {
+  if ((x->tag == NUMBER || x->tag == CHAR) &&
+      (y->tag == NUMBER || y->tag == CHAR)) {
+    if (get_numeric(x) > get_numeric(y))
+      return x;
+
+    return y;
+  }
+
+  return _NAN;
+}
+
+value_t *verb_rotate(interpreter_t *state, verb_t *self, value_t *x,
+                     value_t *y) {
+  if (y->tag != ARRAY || list_empty(y->val.array) || !y->val.array->next)
+    return x;
+
+  if (x->tag != NUMBER)
+    return state->udf;
+
+  bool rev = x->val.number < 0;
+
+  size_t k = fabs(x->val.number);
+
+  list_t *r = list_new();
+  list_t *t = y->val.array;
+  while (t) {
+    list_push(r, t->value);
+
+    t = t->next;
+  }
+
+  for (size_t i = 0; i < k; i++) {
+    value_t *v;
+
+    if (rev) {
+      v = r->value;
+
+      r = r->next;
+
+      list_push(r, v);
+    } else {
+      v = list_pop(r);
+
+      r = list_insert(&r, 0, v);
+    }
+  }
+
+  return value_new_array(r);
+}
+
+value_t *verb_windows(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if (y->tag != ARRAY)
+    y = verb_enlist(state, NULL, y);
+  else if (list_empty(y->val.array))
+    return y;
+
+  size_t k = fabs(x->val.number);
+
+  size_t l = list_length(y->val.array);
+
+  list_t *r = list_new();
+  for (size_t i = 0; i < l; i++) {
+    if (i + k > l)
+      break;
+
+    list_push(r, verb_take(state, NULL, value_new_number(k), verb_drop(state, NULL, value_new_number(i), y)));
+  }
+
+  return value_new_array(r);
+}
+
+size_t depthOf(value_t *x, size_t d) {
+  if (x->tag == ARRAY) {
+    list_t *t = x->val.array;
+    if (list_empty(t))
+      return 0;
+
+    while (t) {
+      size_t d2 = depthOf(t->value, d + 1);
+
+      if (d2 > d)
+        d = d2;
+
+      t = t->next;
+    }
+
+    return d;
+  }
+
+  return 0;
+}
+
+value_t *verb_depth(interpreter_t *state, verb_t *self, value_t *x) {
+  return value_new_number(depthOf(x, 1));
+}
+
+value_t *verb_round(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag == NUMBER)
+    return value_new_number(round(x->val.number));
+
+  return _NAN;
+}
+
+value_t *verb_abs(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag == NUMBER)
+    return value_new_number(fabs(x->val.number));
+
+  return _NAN;
+}
+
+value_t *verb_tail(interpreter_t *state, verb_t *self, value_t *x);
+
+value_t *verb_at(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if (y->tag != NUMBER)
+    return state->udf;
+
+  if (x->tag != ARRAY) {
+    if (y->val.number > -1 && y->val.number < 1)
+      return x;
+    else
+      return state->udf;
+  }
+
+  if (list_empty(x->val.array))
+    return state->nil;
+
+  value_t *v = list_index(x->val.array, (ssize_t)y->val.number);
+  if (!v)
+    return state->udf;
+
+  return v;
+}
+
+value_t *verb_member(interpreter_t *state, verb_t *self, value_t *x,
+                     value_t *y) {
+  if (y->tag != ARRAY)
+    y = verb_enlist(state, self, y);
+  else if (list_empty(y->val.array))
+    return NUMS[0];
+
+  list_t *t = y->val.array;
+  while (t) {
+    if (value_equals(t->value, x))
+      return NUMS[1];
+
+    t = t->next;
+  }
+
+  return NUMS[0];
+}
+
+value_t *verb_shuffle(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag != ARRAY)
+    x = verb_enlist(state, self, x);
+  else if (list_empty(x->val.array))
+    return x;
+
+  list_t *t = x->val.array;
+
+  size_t l = 0;
+
+  list_t *r = list_new();
+  while (t) {
+    list_push(r, t->value);
+
+    t = t->next; l++;
+  }
+
+  for (size_t i = 0; i < l; i++) {
+    size_t j = rand() % l;
+
+    value_t *tmp = list_index(r, i);
+    list_set(r, i, list_index(r, j));
+    list_set(r, j, tmp);
+  }
+
+  return value_new_array(r);
+}
+
+value_t *verb_head(interpreter_t *state, verb_t *self, value_t *x) {
+  return verb_take(state, NULL, NUMS[2], x);
+}
+
+value_t *verb_bin(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if (x->tag != ARRAY)
+    x = verb_enlist(state, self, x);
+  else if (list_empty(x->val.array))
+    return x;
+
+  if (y->tag != ARRAY)
+    y = verb_enlist(state, self, x);
+  else if (list_empty(y->val.array))
+    return y;
+
+  size_t xl = list_length(x->val.array);
+
+  list_t *bins = list_new();
+  for (size_t i = 0; i < xl; i++) {
+    double s;
+    double e;
+
+    value_t *vs = list_index(x->val.array, i);
+    if (vs->tag == NUMBER)
+      s = vs->val.number;
+    else if (vs->tag == CHAR)
+      s = vs->val._char;
+    else return state->udf;
+
+    value_t *ve = i == xl - 1? value_new_number(s + 1): list_index(x->val.array, i + 1);
+    if (ve->tag == NUMBER)
+      e = fabs(ve->val.number);
+    else if (ve->tag == CHAR)
+      e = ve->val._char;
+    else return state->udf;
+
+    if (list_length(bins) > 0) {
+      list_t *pp = list_index(bins, -1);
+      double *pe = pp->value;
+
+      if (s <= (*pe))
+        return state->udf; 
+    }
+
+    double *sn = malloc_checked(sizeof(double));
+    *sn = s;
+
+    double *en = malloc_checked(sizeof(double));
+    *en = e;
+
+    list_t *p = list_new();
+    list_push(p, sn);
+    list_push(p, en);
+
+    list_push(bins, p);
+  }
+
+  size_t bl = list_length(bins);
+
+  list_t *r = list_new();
+
+  size_t yl = list_length(y->val.array);
+
+  for (size_t i = 0; i < yl; i++) {
+    value_t *it = list_index(y->val.array, i);
+    double itv;
+    if (it->tag == NUMBER)
+      itv = it->val.number;
+    else if (it->tag == CHAR)
+      itv = it->val._char;
+    else return state->udf;
+
+    list_t *b = bins->value;
+    double *s = b->value;
+
+    if (itv < (*s)) {
+      list_push(r, NNUMS[0]);
+
+      continue;
+    }
+
+    b = list_index(bins, -1);
+    s = b->next->value;
+
+    if (itv >= (*s)) {
+      list_push(r, value_new_number(bl - 1));
+
+      continue;
+    }
+
+    double v = NAN;
+
+    for (size_t j = 0; j < bl; j++) {
+      b = list_index(bins, j);
+
+      double *s = b->value;
+      double *e = b->next->value;
+
+      if (itv >= (*s) && itv < (*e)) {
+        v = j; break;
+      }
+    }
+
+    if (!isnan(v))
+      list_push(r, value_new_number(v));
+  }
+
+  while (bins) {
+    list_t *tmp = bins->next;
+
+    list_t *b = bins->value;
+    GC_FREE(b->next->value);
+    GC_FREE(b->next);
+    GC_FREE(b->value);
+    GC_FREE(b);
+
+    GC_FREE(bins);
+
+    bins = tmp;
+  }
+
+  return value_new_array(r);
+}
+
+value_t *verb_tail(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag != ARRAY)
+    return x;
+
+  if (list_empty(x->val.array))
+    return state->udf;
+
+  return list_index(x->val.array, -1);
+}
+
+value_t *verb_cut(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if (x->tag != ARRAY)
+    x = verb_enlist(state, self, x);
+  else if (list_empty(x->val.array))
+    return x;
+
+  if (y->tag != ARRAY)
+    y = verb_enlist(state, self, x);
+  else if (list_empty(y->val.array))
+    return x;
+
+  if (list_length(x->val.array) != 2)
+    return state->udf;
+
+  value_t *vs = x->val.array->value;
+  value_t *ve = x->val.array->next->value;
+
+  if (vs->tag != NUMBER || ve->tag != NUMBER)
+    return state->udf;
+
+  size_t s = fabs(vs->val.number);
+  size_t e = fabs(ve->val.number);
+
+  list_t *r = list_new();
+
+  size_t l = list_length(y->val.array);
+
+  list_t *pa = list_new();
+  for (size_t i = s; i < e && i < l; i++) {
+    value_t *v = list_index(y->val.array, i);
+    if (!v)
+      break;
+
+    list_push(pa, v);
+  }
+
+  list_t *pb = list_new();
+  for (size_t i = e; i < l; i++) {
+    value_t *v = list_index(y->val.array, i);
+    if (!v)
+      break;
+
+    list_push(pb, v);
+  }
+
+  list_push(r, value_new_array(pa));
+  list_push(r, value_new_array(pb));
+
+  return value_new_array(r);
+}
+
+value_t *verb_prefixes(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag != ARRAY)
+    x = verb_enlist(state, NULL, x);
+
+  list_t *r = list_new();
+  size_t i = 0;
+
+  list_t *t = x->val.array;
+  while (t) {
+    list_push(r, verb_take(state, NULL, value_new_number(i), x));
+
+    t = t->next;
+    i++;
+  }
+
+  list_push(r, x);
+
+  return value_new_array(r);
+}
+
+value_t *verb_behead(interpreter_t *state, verb_t *self, value_t *x) {
+  return verb_drop(state, NULL, NUMS[1], x);
+}
+
+value_t *verb_curtail(interpreter_t *state, verb_t *self, value_t *x) {
+  return verb_drop(state, NULL, NNUMS[0], x);
+}
+
+value_t *verb_suffixes(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag != ARRAY)
+    x = verb_enlist(state, NULL, x);
+
+  list_t *r = list_new();
+  size_t i = 0;
+
+  list_t *t = x->val.array;
+  while (t) {
+    list_push(r, verb_drop(state, NULL, value_new_number(i), x));
+
+    t = t->next;
+    i++;
+  }
+
+  list_push(r, state->unit);
+
+  return value_new_array(r);
+}
+
+value_t *verb_left(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  return x;
+}
+
+value_t *verb_same(interpreter_t *state, verb_t *self, value_t *x) { return x; }
+
+value_t *verb_right(interpreter_t *state, verb_t *self, value_t *x,
+                    value_t *y) {
+  return y;
+}
+
+value_t *verb_symbol(interpreter_t *state, verb_t *self, value_t *x) { 
+  char *s = value_show(x);
+
+  return value_new_symbol(s);
+}
+
+value_t *verb_apply1(interpreter_t *state, verb_t *self, value_t *x,
+                     value_t *y) {
+  return apply_monad(state, x, y);
+}
+
+value_t *verb_apply2(interpreter_t *state, verb_t *self, value_t *x,
+                     value_t *y) {
+  if (y->tag != ARRAY || list_empty(y->val.array) || !y->val.array->next)
+    return state->udf;
+
+  return apply_dyad(state, x, y->val.array->value, y->val.array->next->value);
+}
+
+value_t *verb_shape(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag != ARRAY || list_empty(x->val.array))
+    return state->unit;
+
+  if (!is_arrays_array(x->val.array))
+    return verb_enlist(state, NULL, verb_count(state, NULL, x));
+
+  if (!x->val.array->next)
+    return verb_enlist(state, NULL,
+                       verb_shape(state, NULL, x->val.array->value));
+
+  return verb_enpair(state, NULL, verb_count(state, NULL, x),
+                     verb_count(state, NULL, x->val.array->value));
+}
+
+value_t *verb_reshape(interpreter_t *state, verb_t *self, value_t *x,
+                      value_t *y) {
+  if (y->tag != ARRAY)
+    y = verb_enlist(state, NULL, y);
+  else if (list_empty(y->val.array))
+    return y;
+
+  if (x->tag != ARRAY)
+    x = verb_enlist(state, NULL, x);
+  else if (list_empty(x->val.array))
+    return state->unit;
+
+  list_t *r;
+
+  if (!x->val.array->next) {
+    value_t *a = x->val.array->value;
+    if (a->tag != NUMBER)
+      return state->udf;
+
+    size_t k = fabs(a->val.number);
+
+    list_t *t = list_new();
+    flatten(y, t);
+
+    r = list_new();
+    while (k) {
+      list_push(r, t->value);
+
+      if (t->next)
+        t = t->next;
+
+      k--;
+    }
+  } else if (x->val.array->next) {
+    value_t *a = x->val.array->value;
+    if (a->tag != NUMBER)
+      return state->udf;
+
+    value_t *b = x->val.array->next->value;
+    if (a->tag != NUMBER)
+      return state->udf;
+
+    size_t k = fabs(a->val.number);
+    size_t l = fabs(b->val.number);
+
+    y = verb_reshape(state, self, verb_enlist(state, NULL, value_new_number(k * l)), y);
+
+    list_t *t = y->val.array;
+
+    r = list_new();
+
+    while (k--) {
+      list_t *rw = list_new();
+
+      for (size_t i = 0; i < l; i++) {
+        list_push(rw, t->value);
+
+        t = t->next;
+      }
+
+      list_push(r, value_new_array(rw));
+    }
+  } else
+    return state->udf;
+
+  return value_new_array(r);
+}
+
+value_t *verb_repr(interpreter_t *state, verb_t *self, value_t *x) {
+  char *s = value_show(x);
+
+  list_t *r = list_new();
+  for (size_t i = 0; i < strlen(s); i++)
+    list_push(r, value_new_char(s[i]));
+
+  GC_FREE(s);
+
+  return value_new_array(r);
+}
+
+char *format(char *template, list_t *replaces) {
+  buffer_t *text = buffer_new();
+  bool skip = false;
+  size_t ri = 0;
+
+  size_t tl = strlen(template);
+  size_t rl = list_length(replaces);
+
+  for (size_t i = 0; i < tl; i++) {
+    char c = template[i];
+
+    if (skip) {
+      buffer_append(text, c);
+      skip = false;
+
+      continue;
+    }
+
+    if (c == '_') {
+      char *s = value_show(list_index(replaces, ri));
+
+      buffer_append_str(text, s);
+
+      GC_FREE(s);
+
+      if (ri < rl - 1)
+        ri++;
+
+      continue;
+    } else if (c == '{') {
+      size_t bi = i;
+      buffer_t *n = buffer_new();
+
+      i++;
+
+      while (i < tl && template[i] != '}')
+        buffer_append(n, template[i++]);
+
+      if (i >= tl || template[i] != '}') {
+        GC_FREE(buffer_read(n));
+
+        buffer_append(text, '{');
+
+        i = bi;
+
+        continue;
+      }
+
+      char *s = buffer_read(n);
+      ssize_t ind = atoi(s);
+
+      GC_FREE(s);
+
+      value_t *v = list_index(replaces, ind);
+      if (!v)
+        continue;
+
+      s = value_show(v);
+
+      buffer_append_str(text, s);
+
+      GC_FREE(s);
+
+      continue;
+    } else if (c == '~') {
+      skip = true;
+
+      continue;
+    }
+
+    buffer_append(text, c);
+  }
+
+  return buffer_read(text);
+}
+
+value_t *verb_format(interpreter_t *state, verb_t *self, value_t *x,
+                     value_t *y) {
+  if (y->tag != ARRAY)
+    y = verb_enlist(state, NULL, x);
+  else if (list_empty(y->val.array))
+    return y;
+
+  char *fmt = value_show(x);
+  char *s = format(fmt, y->val.array);
+
+  GC_FREE(fmt);
+
+  list_t *r = list_new();
+  while (*s)
+    list_push(r, value_new_char(*s++));
+
+  return value_new_array(r);
+}
+
+value_t *verb_insert(interpreter_t *state, verb_t *self, value_t *x,
+                     value_t *y) {
+  if (y->tag != ARRAY)
+    y = verb_enlist(state, NULL, y);
+
+  list_t *r = list_new();
+
+  list_t *t = y->val.array;
+  while (t) {
+    list_push(r, t->value);
+
+    if (t->next)
+      list_push(r, x);
+
+    t = t->next;
+  }
+
+  return value_new_array(r);
+}
+
+uint64_t fibonacci(uint64_t n) {
+  uint64_t a = 0;
+  uint64_t b = 1;
+
+  while (n-- > 1) {
+    uint64_t t = a;
+
+    a = b;
+    b += t;
+  }
+
+  return b;
+}
+
+value_t *verb_fibonacci(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag == NUMBER)
+    return value_new_number(fibonacci((uint64_t)fabs(x->val.number)));
+
+  return _NAN;
+}
+
+value_t *verb_iota(interpreter_t *state, verb_t *self, value_t *x) {
+  if (value_equals(x, NUMS[1]))
+    return verb_enlist(state, NULL, NUMS[1]);
+  else if (value_equals(x, NUMS[0]))
+    return state->unit;
+
+  return verb_range(state, self, NUMS[1], x);
+}
+
+value_t *verb_range(interpreter_t *state, verb_t *self, value_t *x,
+                    value_t *y) {
+  if ((x->tag == NUMBER || x->tag == CHAR) &&
+      (y->tag == NUMBER || y->tag == CHAR)) {
+    if (x->tag == NUMBER && is_bad_num(x->val.number))
+      return state->udf;
+    if (y->tag == NUMBER && is_bad_num(y->val.number))
+      return state->udf;
+
+    ssize_t s = get_numeric(x);
+    ssize_t e = get_numeric(y);
+
+    if (s == e)
+      return verb_enlist(state, NULL, x);
+
+    list_t *r = list_new();
+    if (s > e)
+      for (ssize_t i = s; i >= e; i--) {
+        if (x->tag == CHAR || y->tag == CHAR)
+          list_push(r, value_new_char(i));
+        else
+          list_push(r, value_new_number(i));
+      }
+    else
+      for (ssize_t i = s; i <= e; i++) {
+        if (x->tag == CHAR || y->tag == CHAR)
+          list_push(r, value_new_char(i));
+        else
+          list_push(r, value_new_number(i));
+      }
+
+    return value_new_array(r);
+  }
+
+  return _NAN;
+}
+
+value_t *verb_deal(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag != ARRAY)
+    return x;
+
+  list_t *t = x->val.array;
+
+  if (list_empty(t))
+    return state->udf;
+
+  size_t i = rand() % list_length(t);
+
+  return list_index(t, i);
+}
+
+value_t *verb_roll(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if (x->tag == NUMBER && y->tag == NUMBER) {
+    list_t *r = list_new();
+
+    size_t k = fabs(x->val.number);
+    size_t d = fabs(y->val.number);
+
+    for (size_t i = 0; i < k; i++)
+      list_push(r, value_new_number(rand() % d));
+
+    return value_new_array(r);
+  }
+
+  return state->udf;
+}
+
+value_t *verb_type(interpreter_t *state, verb_t *self, value_t *x) {
+  return NUMS[x->tag];
+}
+
+value_t *verb_cast(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if (x->tag == NUMBER) {
+    int t = fabs(x->val.number);
+    if (y->tag == t)
+      return y;
+
+    switch (t) {
+    case ARRAY:
+      if (y->tag == SYMBOL) {
+        char *s = y->val.symbol;
+
+        list_t *r = list_new();
+        while (*s)
+          list_push(r, value_new_char(*s++));
+
+        return value_new_array(r);
+      }
+      break;
+
+    case NUMBER:
+      if (y->tag == CHAR)
+        return value_new_number(y->val._char);
+      else if (y->tag == ARRAY && is_char_array(y->val.array)) {
+        buffer_t *buf = buffer_new();
+
+        list_t *t = y->val.array;
+        while (t) {
+          buffer_append(buf, ((value_t *)t->value)->val._char);
+
+          t = t->next;
+        }
+
+        char *s = buffer_read(buf);
+        double r = strtod(s, NULL);
+
+        GC_FREE(s);
+
+        return value_new_number(r);
+      }
+      break;
+
+    case CHAR:
+      if (y->tag == NUMBER)
+        return value_new_char(y->val.number);
+      break;
+    }
+  }
+
+  return state->udf;
+}
+
+value_t *verb_print(interpreter_t *state, verb_t *self, value_t *x) {
+  char *s = value_show(x);
+
+  fprintf(stdout, "%s", s);
+
+  GC_FREE(s);
+
+  return state->nil;
+}
+
+value_t *verb_println(interpreter_t *state, verb_t *self, value_t *x) {
+  char *s = value_show(x);
+
+  fprintf(stdout, "%s\n", s);
+
+  GC_FREE(s);
+
+  return state->nil;
+}
+
+value_t *verb_exit(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag != NUMBER)
+    return state->udf;
+
+  int code = x->val.number;
+
+  exit(code);
+
+  return state->nil;
+}
+
+value_t *verb_read(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x == NUMS[0]) {
+    buffer_t *buf = buffer_new();
+
+    size_t size = 0;
+
+    for (;;) {
+      int c = fgetc(stdin);
+      if (c < 0)
+        break;
+
+      buffer_append(buf, c); size++;
+    }
+
+    char *s = buffer_read(buf);
+
+    list_t *r = list_new();
+    for (size_t i = 0; i < size; i++)
+      list_push(r, value_new_char(s[i]));
+
+    GC_FREE(s);
+
+    return value_new_array(r);
+  }
+  else if (x == NUMS[1]) {
+    char line[512];
+
+    if (!fgets(line, sizeof(line), stdin))
+      return state->udf;
+
+    list_t *r = list_new();
+    for (size_t i = 0; i < strlen(line); i++)
+      list_push(r, value_new_char(line[i]));
+
+    return value_new_array(r);
+  }
+
+  char *path = value_show(x);
+
+  FILE *fd = fopen(path, "rb");
+  if (!fd) {
+    GC_FREE(path);
+
+    return state->udf;
+  }
+
+  fseek(fd, 0, SEEK_END);
+
+  size_t size = ftell(fd);
+
+  fseek(fd, 0, SEEK_SET); 
+
+  unsigned char *buf = malloc_checked(size + 1);
+  if (!buf)
+    return state->udf;
+
+  size = fread(buf, sizeof(unsigned char), size, fd);
+
   fclose(fd);
-  FR(path);
-  Ar*r=Ank(size);
-  for(Z i=0;i<size;i++)r->data[i]=CHARS[buf[i]];
-  FR(buf);R Vna(r);}
-Vt*vwrite(St*st,vt*self,Vt*x,Vt*y){FILE*fd;
-  S path=N;
-  if(xt!=ARRAY)x=venlist(st,N,x);
-  if(y==NUMS[0])fd=stderr;
-  else{path=Vstr(y);
-    fd=fopen(path,"wb");
-    if(!fd){FR(path);R NNUMS[0];}}
-  Z k=0;
-  for(Z i=0;i<xal;i++){UC c;
-    Vt*v=xad[i];
-    if(v->tag==NUM)c=fabs(vn);
-    elif(v->tag==CHAR)c=v->val._char;
-    else BR;
-    fputc(c,fd);
-    k++;}
+
+  GC_FREE(path);
+
+  list_t *r = list_new();
+  for (size_t i = 0; i < size; i++)
+    list_push(r, value_new_char(buf[i]));
+
+  GC_FREE(buf);
+
+  return value_new_array(r);
+}
+
+value_t *verb_write(interpreter_t *state, verb_t *self, value_t *x,
+                    value_t *y) {
+  FILE *fd;
+  char *path = NULL;
+
+  if (x->tag != ARRAY)
+      x = verb_enlist(state, NULL, x);
+
+  if (y == NUMS[0])
+    fd = stderr;
+  else {   
+    path = value_show(y);
+
+    fd = fopen(path, "wb");
+    if (!fd) {
+      GC_FREE(path);
+
+     return NNUMS[0];
+    }
+  }
+
+  size_t k = 0;
+
+  list_t *t = x->val.array;
+  while (t) {
+    unsigned char c;
+
+    value_t *v = t->value;
+    if (v->tag == NUMBER)
+      c = fabs(v->val.number);
+    else if (v->tag == CHAR)
+      c = v->val._char;
+    else break;
+
+    fputc(c, fd);
+
+    t = t->next; k++;
+  }
+
   fclose(fd);
-  if(path)FR(path);R Vnn(k);}
-Vt*vsystem(St*st,vt*self,Vt*x){S cmd=Vstr(x);
-  FILE*pd;
-  pd=popen(cmd,"r");
-  if(!pd){FR(cmd);R st->udf;}
-  UC*buffer=N;
-  Z Bsize=0;
-  Z Ballocated=0;
-  Z bytes_received;
-  UC chunk[1024];
-  LOOP{bytes_received=fread(chunk,1,1024,pd);
-    if(bytes_received==0)BR;
-    Z head=Bsize;
-    Bsize+=bytes_received;
-    if(Bsize>Ballocated){Ballocated=Bsize;
-      buffer=mrea(buffer,Ballocated);}
-    for(Z i=0;i<bytes_received;i++)buffer[head+i]=chunk[i];
-    if(feof(pd))BR;}
+
+  if (path) GC_FREE(path);
+
+  return value_new_number(k);
+}
+
+value_t *verb_system(interpreter_t *state, verb_t *self, value_t *x) {
+  char *cmd = value_show(x);
+
+  FILE *pd;
+  pd = popen(cmd, "r");
+  if (!pd) {
+    GC_FREE(cmd);
+
+    return state->udf;
+  }
+
+  unsigned char *buffer = NULL;
+  size_t buffer_size = 0;
+  size_t buffer_allocated = 0;
+  size_t bytes_received;
+
+  unsigned char chunk[1024];
+  for (;;) {
+    bytes_received = fread(chunk, 1, 1024, pd);
+
+    if (bytes_received == 0)
+      break;
+
+    size_t head = buffer_size;
+    buffer_size += bytes_received;
+
+    if (buffer_size > buffer_allocated) {
+      buffer_allocated = buffer_size;
+
+      if (!buffer)
+        buffer = malloc_checked(buffer_allocated);
+      else
+        buffer = realloc_checked(buffer, buffer_allocated);      
+
+      if (!buffer){
+        GC_FREE(cmd);
+        pclose(pd);
+
+        return state->udf;
+      }
+    }     
+
+    for (size_t i = 0; i < bytes_received; i++)
+      buffer[head + i] = chunk[i]; 
+
+    if (feof(pd)) break;
+  }
+
   pclose(pd);
-  FR(cmd);
-  Ar*r=Ank(Bsize);
-  for(Z i=0;i<Bsize;i++)r->data[i]=CHARS[buffer[i]];
-  FR(buffer);R Vna(r);}
-struct files_t{FILE*in;
-  FILE*out;};
+
+  GC_FREE(cmd);
+
+  list_t *r = list_new();
+  for (size_t i = 0; i < buffer_size; i++)
+    list_push(r, value_new_char(buffer[i]));
+
+  GC_FREE(buffer);
+
+  return value_new_array(r);
+}
+
+struct files_t {
+  FILE *in;
+  FILE *out;
+};
 typedef struct files_t files_t;
-struct files_chain_t{files_t files;
+
+struct files_chain_t {
+  files_t files;
   pid_t pid;
-  struct files_chain_t*next;};
+  struct files_chain_t *next;
+};
 typedef struct files_chain_t files_chain_t;
-static files_chain_t*files_chain;
-V _cleanup_pipe(int*pipe){close(pipe[0]);
-  close(pipe[1]);}
-static I _do_popen2(files_chain_t*link,cS command){I child_in[2];
-  I child_out[2];
-  if(0!=pipe(child_in))return-1;
-  if(0!=pipe(child_out)){_cleanup_pipe(child_in);
-    return-1;}
-  pid_t cpid=link->pid=fork();
-  if(0>cpid){_cleanup_pipe(child_in);
-    _cleanup_pipe(child_out);
-    return-1;}
-  if(0==cpid){if(0>dup2(child_in[0],0)||0>dup2(child_out[1],1))_Exit(127);
+
+static files_chain_t *files_chain;
+
+void _cleanup_pipe(int *pipe) {
+  close(pipe[0]);
+  close(pipe[1]);
+}
+
+static int _do_popen2(files_chain_t *link, const char *command) {
+  int child_in[2];
+  int child_out[2];
+  if (0 != pipe(child_in))
+    return -1;
+
+  if (0 != pipe(child_out)) {
+    _cleanup_pipe(child_in);
+    return -1;
+  }
+
+  pid_t cpid = link->pid = fork();
+  if (0 > cpid) {
     _cleanup_pipe(child_in);
     _cleanup_pipe(child_out);
-    for(files_chain_t*p=files_chain;p;p=p->next){I fd_in=fileno(p->files.in);
-      if(fd_in!=0)close(fd_in);
-      I fd_out=fileno(p->files.out);
-      if(fd_out!=1)close(fd_out);}
-    execl("/bin/sh","sh","-c",command,(S )N);
-    _Exit(127);}
+    return -1;
+  }
+
+  if (0 == cpid) {
+    if (0 > dup2(child_in[0], 0) || 0 > dup2(child_out[1], 1))
+      _Exit(127);
+
+    _cleanup_pipe(child_in);
+    _cleanup_pipe(child_out);
+
+    for (files_chain_t *p = files_chain; p; p = p->next) {
+      int fd_in = fileno(p->files.in);
+      if (fd_in != 0)
+        close(fd_in);
+
+      int fd_out = fileno(p->files.out);
+      if (fd_out != 1)
+        close(fd_out);
+    }
+
+    execl("/bin/sh", "sh", "-c", command, (char *)NULL);
+
+    _Exit(127);
+  }
+
   close(child_in[0]);
   close(child_out[1]);
-  link->files.in=fdopen(child_in[1],"w");
-  link->files.out=fdopen(child_out[0],"r");R 0;}
-files_t*popen2(cS command){files_chain_t*link=(files_chain_t*)malloc(SO(files_chain_t));
-  if(N==link)R N;
-  if(0>_do_popen2(link,command)){free(link);R N;}
-  link->next=files_chain;
-  files_chain=link;R(files_t*)link;}
-I pclose2(files_t*fp){files_chain_t**p=&files_chain;
-  I found=0;
-  WH(*p){if(*p==(files_chain_t*)fp){*p=(*p)->next;
-      found=1;BR;}
-    p=&(*p)->next;}
-  if(!found)return-1;
-  if(0>fclose(fp->out)){free((files_chain_t*)fp);
-    return-1;}
-  I status=-1;
+  link->files.in = fdopen(child_in[1], "w");
+  link->files.out = fdopen(child_out[0], "r");
+  return 0;
+}
+
+files_t *popen2(const char *command) {
+  files_chain_t *link = (files_chain_t *) malloc(sizeof (files_chain_t));
+  if (NULL == link)
+    return NULL;
+
+  if (0 > _do_popen2(link, command)) {
+     free(link);
+     return NULL;
+  }
+
+  link->next = files_chain;
+  files_chain = link;
+  return (files_t *) link;
+}
+
+int pclose2(files_t *fp) {
+  files_chain_t **p = &files_chain;
+  int found = 0;
+  while (*p) {
+    if (*p == (files_chain_t *) fp) {
+      *p = (*p)->next;
+      found = 1;
+      break;
+    }
+
+    p = &(*p)->next;
+  }
+
+  if (!found)
+    return -1;
+
+  if (0 > fclose(fp->out)) {
+    free((files_chain_t *) fp);
+    return -1;
+  }
+
+  int status = -1;
   pid_t wait_pid;
-  do{wait_pid=waitpid(((files_chain_t*)fp)->pid,&status,0);}WH(-1==wait_pid&&EINTR==errno);
-  free((files_chain_t*)fp);
-  if(wait_pid==-1)return-1;R status;}
-Vt*vsystem2(St*st,vt*self,Vt*x,Vt*y){S cmd=Vstr(y);
-  files_t*pd;
-  pd=popen2(cmd);
-  if(pd==N){FR(cmd);R st->udf;}
-  for(Z i=0;i<xal;i++){UC c;
-    Vt*v=xad[i];
-    if(v->tag==NUM)c=fabs(vn);
-    elif(v->tag==CHAR)c=v->val._char;
-    else BR;
-    fputc(c,pd->in);}
+  do {
+    wait_pid = waitpid(((files_chain_t *) fp)->pid, &status, 0);
+  } while (-1 == wait_pid && EINTR == errno);
+
+  free((files_chain_t *) fp);
+
+  if (wait_pid == -1)
+    return -1;
+
+  return status;
+}
+
+value_t *verb_system2(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  char *cmd = value_show(y);
+
+  files_t *pd;
+  pd = popen2(cmd);
+  if (pd == NULL) {
+    GC_FREE(cmd);
+
+    return state->udf;
+  }
+
+  list_t *t = x->val.array;
+  while (t) {
+    unsigned char c;
+
+    value_t *v = t->value;
+    if (v->tag == NUMBER)
+      c = fabs(v->val.number);
+    else if (v->tag == CHAR)
+      c = v->val._char;
+    else break;
+
+    fputc(c, pd->in);
+
+    t = t->next;
+  }
+
   fflush(pd->in);
   fclose(pd->in);
-  UC*buffer=N;
-  Z Bsize=0;
-  Z Ballocated=0;
-  Z bytes_received;
-  UC chunk[1024];
-  LOOP{bytes_received=fread(chunk,1,1024,pd->out);
-    if(bytes_received==0)BR;
-    Z head=Bsize;
-    Bsize+=bytes_received;
-    if(Bsize>Ballocated){Ballocated=Bsize;
-      buffer=mrea(buffer,Ballocated);}
-    for(Z i=0;i<bytes_received;i++)buffer[head+i]=chunk[i];
-    if(feof(pd->out))BR;}
+
+  unsigned char *buffer = NULL;
+  size_t buffer_size = 0;
+  size_t buffer_allocated = 0;
+  size_t bytes_received;
+
+  unsigned char chunk[1024];
+  for (;;) {
+    bytes_received = fread(chunk, 1, 1024, pd->out);
+
+    if (bytes_received == 0)
+      break;
+
+    size_t head = buffer_size;
+    buffer_size += bytes_received;
+
+    if (buffer_size > buffer_allocated) {
+      buffer_allocated = buffer_size;
+
+      if (!buffer)
+        buffer = malloc_checked(buffer_allocated);
+      else
+        buffer = realloc_checked(buffer, buffer_allocated);      
+
+      if (!buffer){
+        GC_FREE(cmd);
+        pclose2(pd);
+
+        return state->udf;
+      }
+    }     
+
+    for (size_t i = 0; i < bytes_received; i++)
+      buffer[head + i] = chunk[i]; 
+
+    if (feof(pd->out)) break;
+  }
+
   pclose2(pd);
-  FR(cmd);
-  Ar*r=Ank(Bsize);
-  for(Z i=0;i<Bsize;i++)r->data[i]=CHARS[buffer[i]];
-  FR(buffer);R Vna(r);}
-Vt*vshl(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM&&yt==NUM)R Vnn(((int)xn)<<((int)yn));R _NAN;}
-Vt*vshr(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM&&yt==NUM)R Vnn(((int)xn)>>((int)yn));R _NAN;}
-Vt*vxor(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM&&yt==NUM)R Vnn(((int)xn)^((int)yn));R _NAN;}
-Vt*vband(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM&&yt==NUM)R Vnn(((int)xn)&((int)yn));R _NAN;}
-Ar*find_primes(U64 limit){B sieve[limit+1];
-  for(U64 i=0;i<=limit;i++)sieve[i]=F;
-  if(limit>2)sieve[2]=T;
-  if(limit>3)sieve[3]=T;
-  for(U64 x=1;x*x<=limit;x++)for(U64 y=1;y*y<=limit;y++){U64 n=(4*x*x)+(y*y);
-      if(n<=limit&&(n%12==1||n%12==5))sieve[n]^=T;
-      n=(3*x*x)+(y*y);
-      if(n<=limit&&n%12==7)sieve[n]^=T;
-      n=(3*x*x)-(y*y);
-      if(x>y&&n<=limit&&n%12==11)sieve[n]^=T;}
-  for(U64 r=5;r*r<=limit;r++)if(sieve[r])for(I i=r*r;i<=limit;i+=r*r)sieve[i]=F;
-  Ar*r=An();
-  for(U64 a=1;a<=limit;a++)if(sieve[a])Ap(r,Vnn(a));R r;}
-Vt*vprimes(St*st,vt*self,Vt*x){if(xt==NUM&&!spnp(xn))R Vna(find_primes(fabs(xn)+1));R st->udf;}
-Vt*vparts(St*st,vt*self,Vt*x,Vt*y){if(xt!=NUM)R st->udf;
-  if(yt!=ARRAY)y=venlist(st,N,y);
-  elif(!yad)R y;
-  if(spnp(xn)||xn<1)R y;
-  Z np=fabs(xn);
-  Ar*r=Ank(np);
-  Z rp=0;
-  for(SZ i=np;i>0;i--){Z k=ceil(((D)yal)/(D)i);
-    r->data[rp++]=vtake(st,N,Vnn(k),y);
-    y=vdrop(st,N,Vnn(k),y);}
-  R Vna(r);}
-Vt*vbor(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM&&yt==NUM)R Vnn(((int)xn)|((int)yn));R _NAN;}
-Vt*vbnot(St*st,vt*self,Vt*x){if(xt==NUM)R Vnn(~(int)xn);R _NAN;}
-Ar*prime_factors(D n){Ar*factors=An();
-  D divisor=2;
-  WH(n>=2){if(fmod(n,divisor)==0){Ap(factors,Vnn(divisor));
-      n/=divisor;}else divisor++;}
-  R factors;}
-Vt*vfactors(St*st,vt*self,Vt*x){if(xt==NUM&&!spnp(xn))R Vna(prime_factors(xn));R st->udf;}
-Vt*vcombine(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM&&yt==NUM&&!spnp(xn)&&!spnp(yn)){x=vbase(st,N,NUMS[10],x);
-    y=vbase(st,N,NUMS[10],y);
-    Vt*n=vjoin(st,N,x,y);R vunbase(st,N,NUMS[10],n);}
-  R _NAN;}
-Vt*voutof(St*st,vt*self,Vt*x,Vt*y){if(xt==NUM&&yt==NUM&&!spnp(xn)&&!spnp(yn)){U64 a=(U64)fabs(xn);
-    U64 b=(U64)fabs(yn);
-    if(a==0)R NUMS[1];
-    if(b==0)R NUMS[0];R Vnn(factorial(b)/
-                           (factorial(a)*(a>=b?1:factorial(b-a))));}
-  R _NAN;}
-Vt*vsort(St*st,vt*self,Vt*x){Vt*i=vgradeup(st,N,x);R tgth(st,st->at,x,i,0,0,st->at->rank[1],st->at->rank[2]);}
-Vt*vunsort(St*st,vt*self,Vt*x){Vt*i=vgradedown(st,N,x);R tgth(st,st->at,x,i,0,0,st->at->rank[1],st->at->rank[2]);}
-Vt*Srun(St*st,S program);
-Vt*veval(St*st,vt*self,Vt*x){S s=Vstr(x);
-  jmp_buf*lb=guard();
-  if(setjmp(*lb)){unguard();
-    FR(s);R st->udf;}
-  Vt*v=Srun(st,s);
-  FR(s);
-  unguard();R v;}
-V jkexec(St*st,FILE*fd,B isrepl,S*s);
-Vt*vimport(St*st,vt*self,Vt*x){S path=Vstr(x);
-  FILE*fd=fopen(path,"rb");
-  if(!fd){FR(path);R st->udf;}
-  S s=N;
-  jkexec(st,fd,F,&s);
-  if(s)FR(s);
+
+  GC_FREE(cmd);
+
+  list_t *r = list_new();
+  for (size_t i = 0; i < buffer_size; i++)
+    list_push(r, value_new_char(buffer[i]));
+
+  GC_FREE(buffer);
+
+  return value_new_array(r);
+}
+
+value_t *verb_shl(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if (x->tag == NUMBER && y->tag == NUMBER)
+    return value_new_number(((int)x->val.number) << ((int)y->val.number));
+
+  return _NAN;
+}
+
+value_t *verb_shr(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if (x->tag == NUMBER && y->tag == NUMBER)
+    return value_new_number(((int)x->val.number) >> ((int)y->val.number));
+
+  return _NAN;
+}
+
+value_t *verb_xor(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if (x->tag == NUMBER && y->tag == NUMBER)
+    return value_new_number(((int)x->val.number) ^ ((int)y->val.number));
+
+  return _NAN;
+}
+
+value_t *verb_band(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if (x->tag == NUMBER && y->tag == NUMBER)
+    return value_new_number(((int)x->val.number) & ((int)y->val.number));
+
+  return _NAN;
+}
+
+list_t *find_primes(uint64_t limit) {
+  bool sieve[limit + 1];
+  for (uint64_t i = 0; i <= limit; i++)
+    sieve[i] = false;
+
+  if (limit > 2)
+    sieve[2] = true;
+
+  if (limit > 3)
+    sieve[3] = true;
+
+  for (uint64_t x = 1; x * x <= limit; x++)
+    for (uint64_t y = 1; y * y <= limit; y++) {
+      uint64_t n = (4 * x * x) + (y * y);
+      if (n <= limit && (n % 12 == 1 || n % 12 == 5))
+        sieve[n] ^= true;
+
+      n = (3 * x * x) + (y * y);
+      if (n <= limit && n % 12 == 7)
+        sieve[n] ^= true;
+
+      n = (3 * x * x) - (y * y);
+      if (x > y && n <= limit && n % 12 == 11)
+        sieve[n] ^= true;
+    }
+
+  for (uint64_t r = 5; r * r <= limit; r++)
+    if (sieve[r])
+      for (int i = r * r; i <= limit; i += r * r)
+        sieve[i] = false;
+
+  list_t *r = list_new();
+  for (uint64_t a = 1; a <= limit; a++)
+    if (sieve[a])
+      list_push(r, value_new_number(a));
+
+  return r;
+}
+
+value_t *verb_primes(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag == NUMBER && !is_bad_num(x->val.number))
+    return value_new_array(find_primes(fabs(x->val.number) + 1));
+  
+
+  return state->udf;
+}
+
+value_t *verb_parts(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if (x->tag != NUMBER)
+    return state->udf;
+
+  if (y->tag != ARRAY)
+    y = verb_enlist(state, NULL, y);
+  else if (list_empty(y->val.array))
+    return y;
+
+  list_t *r = list_new();
+
+  size_t l = list_length(y->val.array);
+  size_t k = fabs(x->val.number);
+  while (y->tag == ARRAY && !list_empty(y->val.array)) {
+    list_push(r, verb_take(state, NULL, value_new_number(k), y));
+
+    y = verb_drop(state, NULL, value_new_number(k), y);
+  }
+
+  return value_new_array(r);
+}
+
+value_t *verb_bor(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  if (x->tag == NUMBER && y->tag == NUMBER)
+    return value_new_number(((int)x->val.number) | ((int)y->val.number));
+
+  return _NAN;
+}
+
+value_t *verb_bnot(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag == NUMBER)
+    return value_new_number(~(int)x->val.number);
+
+  return _NAN;
+}
+
+list_t *prime_factors(double n) {
+  list_t *factors = list_new();
+  double divisor = 2;
+
+  while (n >= 2) {
+    if (fmod(n, divisor) == 0) {
+      list_push(factors, value_new_number(divisor));
+
+      n /= divisor;
+    } else divisor++;
+  }
+
+  return factors;
+}
+
+value_t *verb_factors(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag == NUMBER && !is_bad_num(x->val.number))
+    return value_new_array(prime_factors(x->val.number));
+
+  return state->udf;
+}
+
+value_t *verb_combine(interpreter_t *state, verb_t *self, value_t *x,
+                      value_t *y) {
+  if (x->tag == NUMBER && y->tag == NUMBER && !is_bad_num(x->val.number) && !is_bad_num(y->val.number)) {
+    value_t *n = verb_enpair(state, NULL, x, y);
+
+    return verb_unbase(state, NULL, NUMS[10], n);
+  }
+
+  return _NAN;
+}
+
+value_t *verb_outof(interpreter_t *state, verb_t *self, value_t *x,
+                    value_t *y) {
+  if (x->tag == NUMBER && y->tag == NUMBER && !is_bad_num(x->val.number) && !is_bad_num(y->val.number) && x->val.number > 0 && y->val.number > 0) {
+    uint64_t a = (uint64_t)fabs(x->val.number);
+    uint64_t b = (uint64_t)fabs(y->val.number);
+
+    return value_new_number(factorial(b) / (factorial(a) * (a >= b? 1: factorial(b - a))));
+  }
+
+  return _NAN;
+}
+
+value_t *verb_sort(interpreter_t *state, verb_t *self, value_t *x) {
+  value_t *i = verb_gradeup(state, NULL, x);
+
+  return together(state, state->at, x, i, 0, 0, state->at->rank[1], state->at->rank[2]);
+}
+
+value_t *verb_unsort(interpreter_t *state, verb_t *self, value_t *x) {
+  value_t *i = verb_gradedown(state, NULL, x);
+
+  return together(state, state->at, x, i, 0, 0, state->at->rank[1], state->at->rank[2]);
+}
+
+value_t *interpreter_run(interpreter_t *state, char *program);
+
+value_t *verb_eval(interpreter_t *state, verb_t *self, value_t *x) {
+  char *s = value_show(x);
+
+  jmp_buf *lb = guard();
+
+  if (setjmp(*lb)) {
+    unguard();
+
+    GC_FREE(s);
+
+    return state->udf;
+  }
+
+  value_t *v = interpreter_run(state, s);
+
+  GC_FREE(s);
+
+  unguard();
+
+  return v;
+}
+
+value_t *verb_import(interpreter_t *state, verb_t *self, value_t *x) {
+  char *path = value_show(x);
+
+  FILE *fd = fopen(path, "rb");
+  if (!fd) {
+    GC_FREE(path);
+
+    return state->udf;
+  }
+
+  fseek(fd, 0, SEEK_END);
+
+  size_t size = ftell(fd);
+
+  fseek(fd, 0, SEEK_SET); 
+
+  unsigned char *buf = malloc_checked(size + 1);
+  if (!buf)
+    return state->udf;
+
+  size = fread(buf, sizeof(unsigned char), size, fd);
+
   fclose(fd);
-  FR(path);R st->nil;}
-Vt*vforeign(St*st,vt*self,Vt*x,Vt*y){if(xt!=ARRAY)x=venlist(st,N,x);
-  S pth=Vstr(y);
-  S lib;
-  S sig;
-  S fun;
-  lib=strtok(pth,":");
-  if(!lib)R st->udf;
-  sig=strtok(N,":");
-  if(!sig)R st->udf;
-  fun=strtok(N,":");
-  if(!fun)R st->udf;
-  Z argc=strlen(sig);
-  if(argc<1)R st->udf;
-  argc--;
-  if(argc!=xal)R st->udf;
-  ffi_cif cif;
-  ffi_type*ret;
-  ffi_type*args[argc];
-  P values[argc];
-  P pool[argc];
-  Z fc=0;
-  P retv=N;
-  C rett;
-  Z retvsz=0;
-  for(I i=0;i<strlen(sig);i++){ffi_type*t;
-    P v;
-    SW(sig[i]){CS '$':t=&ffi_type_pointer;BR;
-    CS 'p':t=&ffi_type_pointer;BR;
-    CS 'v':if(i!=0)goto cleanup;
-      t=&ffi_type_void;BR;
-    CS 'i':t=&ffi_type_sint;BR;
-    CS 'l':t=&ffi_type_slong;BR;
-    CS 'f':t=&ffi_type_float;BR;
-    CS 'd':t=&ffi_type_double;BR;
-    CS 'c':t=&ffi_type_uchar;BR;
-    default:goto cleanup;}
-    if(i==0){rett=sig[0];
-      ret=t;
-      SW(rett){CS '$':CS '@':retvsz=SO(S );BR;
-      CS 'p':retvsz=SO(P );BR;
-      CS 'v':retvsz=0;BR;
-      CS 'i':retvsz=SO(int);BR;
-      CS 'l':retvsz=SO(long);BR;
-      CS 'f':retvsz=SO(float);BR;
-      CS 'd':retvsz=SO(D);BR;
-      CS 'c':retvsz=SO(UC);BR;}}else{SW(sig[i]){CS '$':CS '@':{Vt*vt=xad[i-1];
-        pool[i-1]=Vstr(vt);
-        v=pool[i-1];
-        fc++;}BR;
-      CS 'p':{P _pv;
-        Vt*vt=xad[i-1];
-        if(vt->tag!=NUM)goto cleanup;
-        _pv=(P )(Z)fabs(vt->val.number);
-        pool[i-1]=ma(SO(P ));
-        memcpy(pool[i-1],&_pv,SO(P ));
-        v=pool[i-1];
-        fc++;}BR;
-      CS 'i':{I _iv;
-        Vt*vt=xad[i-1];
-        if(vt->tag!=NUM)goto cleanup;
-        _iv=(int)vt->val.number;
-        pool[i-1]=ma(SO(int));
-        memcpy(pool[i-1],&_iv,SO(int));
-        v=pool[i-1];
-        fc++;}BR;
-      CS 'l':{long _lv;
-        Vt*_vt=xad[i-1];
-        if(_vt->tag!=NUM)goto cleanup;
-        _lv=(long)_vt->val.number;
-        pool[i-1]=ma(SO(long));
-        memcpy(pool[i-1],&_lv,SO(long));
-        v=pool[i-1];
-        fc++;}BR;
-      CS 'f':{float _fv;
-        Vt*_vt=xad[i-1];
-        if(_vt->tag!=NUM)goto cleanup;
-        _fv=(float)_vt->val.number;
-        pool[i-1]=ma(SO(float));
-        memcpy(pool[i-1],&_fv,SO(float));
-        v=pool[i-1];
-        fc++;}BR;
-      CS 'd':{D _dv;
-        Vt*_vt=xad[i-1];
-        if(_vt->tag!=NUM)goto cleanup;
-        _dv=(D)_vt->val.number;
-        pool[i-1]=ma(SO(D));
-        memcpy(pool[i-1],&_dv,SO(D));
-        v=pool[i-1];
-        fc++;}BR;
-      CS 'c':{UC _cv;
-        Vt*_vt=xad[i-1];
-        if(_vt->tag!=CHAR)goto cleanup;
-        _cv=(UC)_vt->val._char;
-        pool[i-1]=ma(SO(UC));
-        memcpy(pool[i-1],&_cv,SO(UC));
-        v=pool[i-1];
-        fc++;}BR;}
-      args[i-1]=t;
-      values[i-1]=v;}}
-  P dlh=dlopen(lib,RTLD_LAZY);
-  if(!dlh)goto cleanup;
-  P exfn=dlsym(dlh,fun);
-  S e=dlerror();
-  if(!exfn||e)goto cleanup;
-  if(ffi_prep_cif(&cif,FFI_DEFAULT_ABI,argc,ret,args)!=FFI_OK)goto cleanup;
-  if(retvsz)retv=ma(retvsz);
-  ffi_call(&cif,exfn,retv,values);
-  dlclose(dlh);
-  Vt*rv=st->nil;
-  SW(rett){CS 'v':BR;
-  CS '$':{S s=*(S*)retv;
-    Z z=strlen(s);
-    Ar*l=Ank(z);
-    for(Z i=0;i<z;i++)l->data[i]=CHARS[(int)s[i]];
-    rv=Vna(l);}BR;
-  CS '@':{S s=*(S*)retv;
-    Z z=strlen(s);
-    Ar*l=Ank(z);
-    for(Z i=0;i<z;i++)l->data[i]=CHARS[(int)s[i]];
-    rv=Vna(l);
-    free(s);}BR;
-  CS 'p':rv=Vnn((Z)*(P*)retv);BR;
-  CS 'i':rv=Vnn(*(int*)retv);BR;
-  CS 'l':rv=Vnn(*(long*)retv);BR;
-  CS 'f':rv=Vnn(*(float*)retv);BR;
-  CS 'd':rv=Vnn(*(D*)retv);BR;
-  CS 'c':rv=Vnc(*(UC*)retv);BR;}
-  FR(retv);
-  for(Z i=0;i<fc;i++)FR(pool[i]);R rv;
-cleanup:for(Z i=0;i<fc;i++)FR(pool[i]);R st->udf;}
-Vt*vexplode(St*st,vt*self,Vt*x,Vt*y){S del=Vshow(x);
-  S s=Vstr(y);
-  Z dell=strlen(del);
-  Z sl=strlen(s);
-  Ar*r=An();
-  Ar*t=An();
-  for(Z i=0;i<sl;i++){if(strncmp(&s[i],del,dell)==0){Ap(r,Vna(t));
-      t=An();
-      i+=dell-1;CN;}
-    Ap(t,CHARS[(int)s[i]]);}
-  FR(s);
-  FR(del);
-  Ap(r,Vna(t));R Vna(r);}
-Vt*vimplode(St*st,vt*self,Vt*x,Vt*y){if(yt!=ARRAY||!yad)R y;
-  S del=Vshow(x);
-  Ar*r=An();
-  for(Z i=0;i<yal;i++){S s=Vshow(yad[i]);
-    S _s=s;
-    WH(*_s)Ap(r,CHARS[(int)(*_s++)]);
-    FR(s);
-    if(i!=yal-1){S s=del;
-      WH(*s)Ap(r,CHARS[(int)(*s++)]);}}
-  FR(del);R Vna(r);}
-Vt*vtackleft(St*st,vt*self,Vt*x,Vt*y){if(yt!=ARRAY)y=venlist(st,N,y);
-  Ar*r=Ank(yal+1);
-  r->data[0]=x;
-  for(Z i=0;i<yal;i++)r->data[i+1]=yad[i];R Vna(r);}
-Vt*vtackright(St*st,vt*self,Vt*x,Vt*y){if(yt!=ARRAY)y=venlist(st,N,y);
-  Ar*r=Ank(yal+1);
-  for(Z i=0;i<yal;i++)r->data[i]=yad[i];
-  r->data[yal]=x;R Vna(r);}
-Vt*veye(St*st,vt*self,Vt*x){if(xt==NUM&&!spnp(xn)){Z k=fabs(xn);
-    Ar*r=Ank(k);
-    for(Z i=0;i<k;i++){Ar*rw=Ank(k);
-      for(Z j=0;j<k;j++)rw->data[j]=NUMS[i==j];
-      r->data[i]=Vna(rw);}
-    R Vna(r);}
-  R st->udf;}
-Vt*vinfix(St*st,vt*self,Vt*x){R vbehead(st,N,vprefixes(st,N,x));}
-Vt*vvalue(St*st,vt*self,Vt*x){S s=Vstr(x);
-  Vt*r=Tget(st->env,s);
-  FR(s);R r?r:st->udf;}
-Vt*vlines(St*st,vt*self,Vt*x){S s=Vstr(x);
-  Z sl=strlen(s);
-  Ar*r=An();
-  Ar*t=An();
-  for(Z i=0;i<sl;i++){if(s[i]=='\n'){Ap(r,Vna(t));
-      t=An();CN;}
-    Ap(t,CHARS[(int)s[i]]);}
-  FR(s);
-  Ap(r,Vna(t));R Vna(r);}
-Vt*vdelete(St*st,vt*self,Vt*x,Vt*y){if(xt!=NUM)R st->udf;
-  if(yt!=ARRAY)y=venlist(st,N,y);
-  elif(!yad)R y;
-  Z z=yal;
-  SZ index=trunc(xn);
-  if(index<0)index+=((SZ)z);
-  if(index<0||index>=z)R y;
-  Ar*r=Ank(z-1);
-  Z ri=0;
-  for(Z i=0;i<z;i++)if(i==index)CN;
-    else r->data[ri++]=yad[i];R Vna(r);}
-Vt*vrematch(St*st,vt*self,Vt*x,Vt*y){S pat=Vstr(x);
-  S s=Vstr(y);
-  pcre*re;
-  cS e;
-  I eo;
-  if(!(re=pcre_compile(pat,0,&e,&eo,N)))goto fail;
- 
-  I rc=pcre_exec(re,N,s,strlen(s),0,0,N,0);
-  pcre_free(re);
- 
-  FR(pat);
-  FR(s);R NUMS[rc>=0];
-fail:FR(pat);
-  FR(s);R st->udf;}
-Vt*vshow(St*st,vt*self,Vt*x){S s=Vstr(x);
-  Ar*r=An();
-  for(Z i=0;i<strlen(s);i++)Ap(r,Vnc(s[i]));
-  FR(s);R Vna(r);}
-Vt*vextract(St*st,vt*self,Vt*x,Vt*y){S pat=Vstr(x);
-  S s=Vstr(y);
-  Z len=strlen(s);
-  pcre*re;
-  cS e;
-  I eo;
-  if(!(re=pcre_compile(pat,0,&e,&eo,N)))goto fail;
- 
-  I ov[128*3];
-  I rc;
-  Ar*r=An();
-  UI of=0;
-  WH(of<len&&(rc=pcre_exec(re,0,s,len,of,0,ov,SO(ov)))>=0){if(rc==0)rc=SO(ov)/3;
-    for(I i=1;i<rc;i++){S ss=s+ov[2*i];
-      I sl=ov[2*i+1]-ov[2*i];
-      if(sl==0){Ap(r,_UNIT);CN;}
-      Ar*l=Ank(sl);
-      for(I j=0;j<sl;j++)l->data[j]=CHARS[(int)ss[j]];
-    
-      Ap(r,Vna(l));}
-    
-    of=ov[1];}
-  pcre_free(re);
-  FR(pat);
-  FR(s);R Vna(r);
-fail:FR(pat);
-  FR(s);R st->udf;}
-Vt*vudf1(St*st,vt*self,Vt*x){R st->udf;}
-Vt*vudf2(St*st,vt*self,Vt*x,Vt*y){R st->udf;}
+
+  GC_FREE(path);
+
+  value_t *v = interpreter_run(state, (char *)buf);
+
+  GC_FREE(buf);
+
+  return v;
+}
+
+value_t *verb_explode(interpreter_t *state, verb_t *self, value_t *x,
+                      value_t *y) {
+  char *del = value_show(x);
+  char *s = value_show(y);
+
+  size_t dell = strlen(del);
+  size_t sl = strlen(s);
+
+  list_t *r = list_new();
+  list_t *t = list_new();
+  for (size_t i = 0; i < sl; i++) {
+    if (strncmp(&s[i], del, dell) == 0) {
+      list_push(r, value_new_array(t));
+
+      t = list_new();
+
+      i += dell-1; continue;
+    }
+
+    list_push(t, CHARS[s[i]]);
+  }
+
+  GC_FREE(s);
+  GC_FREE(del);
+
+  list_push(r, value_new_array(t));
+
+  return value_new_array(r);
+}
+
+value_t *verb_implode(interpreter_t *state, verb_t *self, value_t *x,
+                      value_t *y) {
+  if (y->tag != ARRAY || list_empty(y->val.array))
+    return y;
+
+  char *del = value_show(x);
+
+  list_t *r = list_new();
+
+  list_t *t = y->val.array;
+  while (t) {
+    char *s = value_show(t->value);
+
+    char *_s = s;
+    while (*_s)
+      list_push(r, CHARS[*_s++]);
+
+    GC_FREE(s);
+
+    if (t->next) {
+      char *s = del;
+      while (*s)
+        list_push(r, CHARS[*s++]);
+    }
+
+    t = t->next;
+  }
+
+  GC_FREE(del);
+
+  return value_new_array(r);
+}
+
+value_t *verb_eye(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag == NUMBER && !is_bad_num(x->val.number)) {
+    size_t k = fabs(x->val.number);
+
+    list_t *r = list_new();
+
+    for (size_t i = 0; i < k; i++) {
+      list_t *rw = list_new();
+
+      for (size_t j = 0; j < k; j++)
+        list_push(rw, NUMS[i == j]);
+
+      list_push(r, value_new_array(rw));
+    }
+
+    return value_new_array(r);
+  }
+
+  return state->udf;
+}
+
+value_t *verb_udf1(interpreter_t *state, verb_t *self, value_t *x) {
+  return state->udf;
+}
+
+value_t *verb_udf2(interpreter_t *state, verb_t *self, value_t *x, value_t *y) {
+  return state->udf;
+}
+
 #define X UINT_MAX
-#define DEFVERB(__symb,__rm,__rl,__rr,__m,__d)\
- {__symb,{__rm,__rl,__rr},N,        F,\
-   F, v##__m,    v##__d}
-#define DEFVERBD(__symb,__rm,__rl,__rr,__m,__d)\
- {__symb ".",{__rm,__rl,__rr},N,        F,\
-   F,     v##__m,    v##__d}
-#define DEFVERBC(__symb,__rm,__rl,__rr,__m,__d)\
- {__symb ":",{__rm,__rl,__rr},N,        F,\
-   F,     v##__m,    v##__d}
-vt VERBS[]={DEFVERB(":",0,0,0,const,bind),DEFVERBC(":",X,0,0,unbind,obverse),DEFVERB("+",0,X,X,flip,plus),DEFVERBD("+",X,X,X,fibonacci,gcd),DEFVERBC("+",X,X,X,sin,combine),DEFVERB("-",X,X,X,negate,minus),DEFVERBD("-",X,X,X,atan,atan2),DEFVERB("*",0,X,X,first,times),DEFVERBD("*",X,X,X,factorial,lcm),DEFVERBC("*",X,X,0,double,replicate),DEFVERB("%",X,X,X,reciprocal,divide),DEFVERBD("%",X,X,X,sqrt,root),DEFVERBC("%",X,X,X,halve,idivide),DEFVERB("!",X,X,X,enum,mod),DEFVERBD("!",X,X,X,iota,range),DEFVERBC("!",0,X,0,odometer,chunks),DEFVERB("^",X,X,X,exp,power),DEFVERBD("^",X,X,X,nlog,log),DEFVERB("=",0,X,X,permute,equals),DEFVERBD("=",0,0,0,occurences,mask),DEFVERBC("=",0,0,0,classify,equals),DEFVERB("~",X,X,X,not,not_equals),DEFVERBD("~",X,0,0,sign,insert),DEFVERBC("~",0,0,0,not,not_equals),DEFVERB("<",X,X,X,pred,less),DEFVERBD("<",X,X,X,floor,lesseq),DEFVERBC("<",0,X,0,gradedown,nudge_left),DEFVERB(">",X,X,X,succ,greater),DEFVERBD(">",X,X,X,ceil,greatereq),DEFVERBC(">",0,X,0,gradeup,nudge_right),DEFVERB(",",0,0,0,enlist,join),DEFVERBD(",",X,0,0,enlist,enpair),DEFVERB("#",0,X,0,count,take),DEFVERBD("#",0,0,0,where,copy),DEFVERBC("#",0,0,0,group,buckets),DEFVERB("_",0,X,0,nub,drop),DEFVERBD("_",0,X,0,unbits,unbase),DEFVERBC("_",X,X,X,bits,base),DEFVERB("?",0,0,0,unique,find),DEFVERB("&",0,X,X,flatten,minand),DEFVERB("|",0,X,X,reverse,maxor),DEFVERBD("|",X,X,0,round,rotate),DEFVERBC("|",0,X,0,depth,windows),DEFVERB("@",X,0,X,abs,at),DEFVERBD("@",0,0,0,shuffle,member),DEFVERBC("@",0,0,0,infix,indexof),DEFVERB("{",0,0,0,head,bin),DEFVERBD("{",0,0,0,tail,cut),DEFVERBC("{",0,X,X,prefixes,shl),DEFVERB("}",0,X,X,behead,xor),DEFVERBD("}",0,0,0,curtail,band),DEFVERBC("}",0,X,X,suffixes,shr),DEFVERB("[",X,0,0,factors,left),DEFVERBD("[",X,X,X,bnot,bor),DEFVERBC("[",X,X,0,primes,parts),DEFVERB("]",0,0,0,same,right),DEFVERBD("]",0,X,X,sort,outof),DEFVERBC("]",0,0,0,unsort,explode),DEFVERBD("`",0,0,0,symbol,apply1),DEFVERBC("`",0,0,0,square,apply2),DEFVERB("$",0,0,0,shape,reshape),DEFVERBD("$",0,0,0,repr,format),DEFVERBC("$",X,0,0,eye,implode),DEFVERBD("d",0,X,0,udf1,delete),DEFVERBD("p",0,0,0,print,udf2),DEFVERBD("P",0,0,0,println,udf2),DEFVERBD("c",X,0,0,putch,udf2),DEFVERBD("s",0,0,0,selfref1,selfref2),DEFVERBD("F",0,0,0,read,write),DEFVERBD("r",0,X,X,deal,roll),DEFVERBD("t",0,0,0,type,cast),DEFVERBD("E",0,0,0,exit,udf2),DEFVERBD("y",0,0,0,system,system2),DEFVERBD("e",0,0,0,eval,udf2),DEFVERBD("i",0,0,0,import,foreign),DEFVERBD("L",0,0,0,lines,tackleft),DEFVERBD("R",0,0,0,udf1,tackright),DEFVERBD("v",0,0,0,value,udf2),DEFVERBD("x",0,0,0,show,rematch),DEFVERBD("X",0,0,0,udf1,extract)};
-Vt*_advfold_m(St*st,vt*self,Vt*x){if(xt!=ARRAY||!xad)R x;
-  Vt*_v=self->bonds->data[0];
-  if(_v->tag!=VERB)R st->udf;
-  vt*v=_v->val.verb;
-  Vt*t=xad[0];
-  Ar*tx=xa;
-  for(Z i=1;i<tx->length;i++)t=tgth(st,v,t,tx->data[i],0,0,v->rank[1],v->rank[2]);R t;}
-Vt*_advfold_d(St*st,vt*self,Vt*x,Vt*y){if(yt!=ARRAY)y=venlist(st,N,y);
-  elif(!yad)R x;
-  Vt*_v=self->bonds->data[0];
-  if(_v->tag!=VERB)R st->udf;
-  vt*v=_v->val.verb;
-  Vt*t=x;
-  Ar*ty=ya;
-  for(Z i=0;i<ty->length;i++)t=tgth(st,v,t,ty->data[i],0,0,v->rank[1],v->rank[2]);R t;}
-Vt*_advscan_m(St*st,vt*self,Vt*x){if(xt!=ARRAY||!xad)R x;
-  Vt*_v=self->bonds->data[0];
-  if(_v->tag!=VERB)R st->udf;
-  vt*v=_v->val.verb;
-  Ar*r=An();
-  Vt*t=xad[0];
-  Ar*tx=xa;
-  Ap(r,t);
-  for(Z i=1;i<tx->length;i++){t=tgth(st,v,t,tx->data[i],0,0,v->rank[1],v->rank[2]);
-    Ap(r,t);}
-  R Vna(r);}
-Vt*_advscan_d(St*st,vt*self,Vt*x,Vt*y){if(yt!=ARRAY||!yad)R y;
-  Vt*_v=self->bonds->data[0];
-  if(_v->tag!=VERB)R st->udf;
-  vt*v=_v->val.verb;
-  Ar*r=An();
-  Vt*t=x;
-  Ar*ty=ya;
-  Ap(r,t);
-  for(Z i=1;i<ty->length;i++){t=tgth(st,v,t,ty->data[i],0,0,v->rank[1],v->rank[2]);
-    Ap(r,t);}
-  R Vna(r);}
-Vt*_adveach_m(St*st,vt*self,Vt*x){Vt*_v=self->bonds->data[0];
-  if(_v->tag!=VERB)R st->udf;
-  vt*v=_v->val.verb;
-  if(xt!=ARRAY)R eR(st,v,x,0,1);
-  if(!xad)R x;R eR(st,v,x,0,1);}
-Vt*_adveach_d(St*st,vt*self,Vt*x,Vt*y){Vt*_v=self->bonds->data[0];
-  if(_v->tag!=VERB)R st->udf;
-  vt*v=_v->val.verb;
-  if(xt!=ARRAY)x=venlist(st,N,x);
-  if(yt!=ARRAY)y=venlist(st,N,y);
-  Ar*r=An();
-  Ar*tx=xa;
-  Ar*ty=ya;
-  for(Z i=0;i<tx->length&&i<ty->length;i++)Ap(r,tgth(st,v,tx->data[i],ty->data[i],0,0,v->rank[1],v->rank[2]));R Vna(r);}
-Vt*_advconverge_m(St*st,vt*self,Vt*x){Vt*_v=self->bonds->data[0];
-  if(_v->tag!=VERB)R st->udf;
-  vt*v=_v->val.verb;
-  Vt*t;
-  LOOP{t=x;
-    x=eR(st,v,x,0,v->rank[0]);
-    if(Veq(x,t))BR;}
-  R x;}
-vt*cnjbond(St*st,Vt*x,Vt*y);
-Vt*_advconverge_d(St*st,vt*self,Vt*x,Vt*y){Vt*_v=self->bonds->data[0];
-  if(_v->tag!=VERB)R st->udf;
-  vt*v=_v->val.verb;
-  if(yt!=ARRAY)R tgth(st,v,y,x,0,0,v->rank[1],v->rank[2]);
-  if(!yad)R x;
-  v=cnjbond(st,Vnv(v),x);R eR(st,v,y,0,1);}
-Vt*_advconverges_m(St*st,vt*self,Vt*x){Vt*_v=self->bonds->data[0];
-  if(_v->tag!=VERB)R st->udf;
-  Ar*r=An();
-  Vt*t;
-  Ap(r,x);
-  LOOP{t=x;
-    x=apM(st,_v,x);
-    if(Veq(x,t))BR;
-    Ap(r,x);}
-  R Vna(r);}
-Vt*_advconverges_d(St*st,vt*self,Vt*x,Vt*y){Vt*_v=self->bonds->data[0];
-  if(_v->tag!=VERB)R st->udf;
-  vt*v=_v->val.verb;
-  if(yt!=ARRAY)R tgth(st,v,y,x,0,0,v->rank[1],v->rank[2]);
-  if(!yad)R x;
-  v=cnjbond(st,x,Vnv(v));R eR(st,v,y,0,1);}
-Vt*_adveachprior_m(St*st,vt*self,Vt*x){if(xt!=ARRAY||xal<2)R x;
-  Vt*_v=self->bonds->data[0];
-  if(_v->tag!=VERB)R st->udf;
-  vt*v=_v->val.verb;
-  Ar*r=An();
-  for(Z i=1;i<xal;i++)Ap(r,tgth(st,v,xad[i],xad[i-1],0,0,v->rank[1],v->rank[2]));R Vna(r);}
-Vt*_adveachprior_d(St*st,vt*self,Vt*x,Vt*y){if(yt!=ARRAY||!yad)R y;
-  Vt*_v=self->bonds->data[0];
-  if(_v->tag!=VERB)R st->udf;
-  vt*v=_v->val.verb;
-  Ar*r=An();
-  for(Z i=0;i<yal;i++)Ap(r,tgth(st,v,yad[i],i==0?x:yad[i-1],0,0,v->rank[1],v->rank[2]));R Vna(r);}
-Vt*_advreflex_m(St*st,vt*self,Vt*x){Vt*_v=self->bonds->data[0];
-  if(_v->tag!=VERB)R st->udf;
-  vt*v=_v->val.verb;R tgth(st,v,x,x,0,0,v->rank[1],v->rank[2]);}
-Vt*_advreflex_d(St*st,vt*self,Vt*x,Vt*y){Vt*_v=self->bonds->data[0];
-  if(_v->tag!=VERB)R st->udf;
-  vt*v=_v->val.verb;R tgth(st,v,y,x,0,0,v->rank[1],v->rank[2]);}
-Vt*_advamend_m(St*st,vt*self,Vt*x){R st->udf;}
-Vt*_advamend_d(St*st,vt*self,Vt*x,Vt*y){if(xt!=ARRAY)x=venlist(st,N,x);
-  Vt*v=self->bonds->data[0];
-  if(v->tag!=ARRAY)v=venlist(st,N,v);
-  if(yt!=ARRAY)y=venlist(st,N,y);
-  Ar*r=Ac(ya);
-  Z l=xal;
-  Ar*t=v->val.array;
-  for(Z i=0;i<t->length;i++){Vt*n=t->data[i];
-    if(n->tag!=NUM)BR;
-    As(r,n->val.number,Ai(xa,i<l?i:l-1));}
-  R Vna(r);}
-Vt*_advfilter_m(St*st,vt*self,Vt*x){Vt*_v=self->bonds->data[0];
-  if(_v->tag!=VERB)R st->udf;
-  if(xt!=ARRAY)x=venlist(st,N,x);
-  elif(!xad)R x;
-  vt*v=_v->val.verb;
-  Ar*r=An();
-  for(Z i=0;i<xal;i++){Vt*b=eR(st,v,xad[i],0,v->rank[0]);
-    if(VTp(b))Ap(r,xad[i]);}
-  R Vna(r);}
-Vt*_advfilter_d(St*st,vt*self,Vt*x,Vt*y){R st->udf;}
-Vt*_advspan_m(St*st,vt*self,Vt*x){Vt*v=self->bonds->data[0];
-  if(v->tag!=VERB)R st->udf;
-  if(xt!=ARRAY)x=venlist(st,N,x);
-  elif(!xad)R x;
-  Ar*r=An();
-  Ar*p=An();
-  for(Z i=0;i<xal;i++){Vt*b=apM(st,v,xad[i]);
-    if(VTp(b)){Ap(r,Vna(p));
-      p=An();}else Ap(p,xad[i]);}
-  Ap(r,Vna(p));R Vna(r);}
-Vt*_advspan_d(St*st,vt*self,Vt*x,Vt*y){Vt*_v=self->bonds->data[0];
-  if(_v->tag!=VERB)R st->udf;
-  vt*v=_v->val.verb;
-  Vt*r=vwindows(st,N,x,y);R eR(st,v,r,0,1);}
-Vt*_advinverse_m(St*st,vt*self,Vt*x){Vt*_v=self->bonds->data[0];
-  if(_v->tag!=VERB)R st->udf;
-  vt*v=_v->val.verb;
-  vt*iv=Tget(Inverses,v->name);
-  if(!iv)R st->udf;R eR(st,iv,x,0,iv->rank[0]);}
-Vt*_advinverse_d(St*st,vt*self,Vt*x,Vt*y){Vt*_v=self->bonds->data[0];
-  if(_v->tag!=VERB)R st->udf;
-  vt*v=_v->val.verb;
-  vt*iv=Tget(Inverses,v->name);
-  if(!iv)R st->udf;
-  Vt*a=eR(st,iv,x,0,iv->rank[0]);
-  Vt*b=eR(st,iv,y,0,iv->rank[0]);R apD(st,_v,a,b);}
-#define ADVERB(__name,__symb)\
-  vt*adv##__name(St*st,Vt*v){\
-    vt*nv=vnew();\
-    nv->bonds=Ank(1);\
-    nv->bonds->data[0]=v;\
-    S r=Vshow(v);\
-    Z l=strlen(r)+strlen(__symb)+1;\
-    nv->name=maa(l);\
-    snprintf(nv->name,l,"%s" __symb,r);\
-    FR(r);\
-    nv->rank[0]=0;\
-    nv->monad=_adv##__name##_m;\
-    nv->dyad=_adv##__name##_d;\
-    R nv;}
-ADVERB(fold,"/");
-ADVERB(converge,"/.");
-ADVERB(scan,"\\");
-ADVERB(converges,"\\.");
-ADVERB(each,"\"");
-ADVERB(eachprior,"\".");
-ADVERB(reflex,";.");
-ADVERB(amend,"`");
-ADVERB(filter,"&.");
-ADVERB(span,"/:");
-ADVERB(inverse,"-:");
-advt ADVERBS[]={{"/",advfold,N},  {"/.",advconverge,N},{"\\",advscan,N}, {"\\.",advconverges,N},{"\"",adveach,N}, {"\".",adveachprior,N},{";.",advreflex,N},{"`",advamend,N},{"&.",advfilter,N},{"/:",advspan,N},{"-:",advinverse,N}};
-Vt*_cnjbond_m(St*st,vt*self,Vt*x){Vt*v1=self->bonds->data[0];
-  Vt*v2=self->bonds->data[1];
-  if(v1->tag==VERB&&v2->tag==VERB)R apM(st,v1,apM(st,v2,x));
-  elif(v1->tag==VERB)R apD(st,v1,x,v2);
-  elif(v2->tag==VERB)R apD(st,v2,v1,x);
-  else R st->udf;}
-Vt*_cnjbond_d(St*st,vt*self,Vt*x,Vt*y){Vt*v1=self->bonds->data[0];
-  Vt*v2=self->bonds->data[1];
-  if(v1->tag==VERB&&v2->tag==VERB)R apM(st,v1,apD(st,v2,x,y));
-  elif(v1->tag==VERB)R apD(st,v1,apD(st,v1,x,y),v2);
-  elif(v2->tag==VERB)R apD(st,v2,v1,apD(st,v2,x,y));
-  else R st->udf;}
-Vt*_cnjpick_m(St*st,vt*self,Vt*x){Vt*v1=self->bonds->data[0];
-  Vt*v2=self->bonds->data[1];
-  if(v1->tag!=VERB||v2->tag!=ARRAY)R st->udf;
-  Vt*n=apM(st,v1,x);
-  Vt*f=vat(st,N,v2,n);R apM(st,f,x);}
-Vt*_cnjpick_d(St*st,vt*self,Vt*x,Vt*y){Vt*v1=self->bonds->data[0];
-  Vt*v2=self->bonds->data[1];
-  if(v1->tag!=VERB||v2->tag!=ARRAY)R st->udf;
-  Vt*n=apD(st,v1,x,y);
-  Vt*f=vat(st,N,v2,n);R apD(st,f,x,y);}
-Vt*_cnjwhile_m(St*st,vt*self,Vt*x){Vt*v1=self->bonds->data[0];
-  Vt*v2=self->bonds->data[1];
-  if(v1->tag==VERB){LOOP{if(!VTp(apM(st,v1,x)))BR;
-      x=apM(st,v2,x);}}elif(v1->tag==NUM){Z k=(Z)fabs(v1->val.number);
-    for(Z i=0;i<k;i++)x=apM(st,v2,x);}
-  R x;}
-Vt*_cnjwhile_d(St*st,vt*self,Vt*x,Vt*y){Vt*v1=self->bonds->data[0];
-  Vt*v2=self->bonds->data[1];
-  if(v1->tag==VERB){LOOP{if(!VTp(apD(st,v1,x,y)))BR;
-      x=apD(st,v2,x,y);}}elif(v1->tag==NUM){Z k=(Z)fabs(v1->val.number);
-    for(Z i=0;i<k;i++)x=apD(st,v2,x,y);}
-  R x;}
-Vt*_cnjrank_m(St*st,vt*self,Vt*x){Vt*v1=self->bonds->data[0];
-  Vt*v2=self->bonds->data[1];
-  if(v1->tag!=VERB||v2->tag!=NUM)R st->udf;
-  UI rank=
-      v2->val.number==INFINITY?UINT_MAX:fabs(v2->val.number);R eR(st,v1->val.verb,x,0,rank);}
-Vt*_cnjrank_d(St*st,vt*self,Vt*x,Vt*y){Vt*v1=self->bonds->data[0];
-  Vt*v2=self->bonds->data[1];
-  if(v1->tag!=VERB)R st->udf;
-  UI rl;
-  UI rr;
-  if(v2->tag==NUM)rl=rr=v2->val.number==INFINITY?UINT_MAX:fabs(v2->val.number);
-  elif(v2->tag==ARRAY&&v2->val.array->length==2){Vt*a=v2->val.array->data[0];
-    Vt*b=v2->val.array->data[1];
-    if(a->tag!=NUM)R st->udf;
-    rl=a->val.number==INFINITY?UINT_MAX:fabs(a->val.number);
-    if(b->tag!=NUM)R st->udf;
-    rr=b->val.number==INFINITY?UINT_MAX:fabs(b->val.number);}else R st->udf;R tgth(st,v1->val.verb,x,y,0,0,rl,rr);}
-Vt*_cnjmonaddyad_m(St*st,vt*self,Vt*x){Vt*v=self->bonds->data[0];
-  if(v->tag!=VERB)R st->udf;R eR(st,v->val.verb,x,0,v->val.verb->rank[0]);}
-Vt*_cnjmonaddyad_d(St*st,vt*self,Vt*x,Vt*y){Vt*v=self->bonds->data[1];
-  if(v->tag!=VERB)R st->udf;R tgth(st,v->val.verb,x,y,0,0,v->val.verb->rank[1],v->val.verb->rank[2]);}
-Vt*_cnjif_m(St*st,vt*self,Vt*x){Vt*v1=self->bonds->data[0];
-  Vt*v2=self->bonds->data[1];
-  if(v1->tag!=VERB||v2->tag!=VERB)R st->udf;
-  Vt*b=apM(st,v2,x);
-  if(VTp(b))R x;R apM(st,v1,x);}
-Vt*_cnjif_d(St*st,vt*self,Vt*x,Vt*y){Vt*v1=self->bonds->data[0];
-  Vt*v2=self->bonds->data[1];
-  if(v1->tag!=VERB||v2->tag!=VERB)R st->udf;
-  Vt*b=apD(st,v2,x,y);
-  if(VTp(b))R y;R apD(st,v1,x,y);}
-Vt*_cnjunder_m(St*st,vt*self,Vt*x){Vt*v1=self->bonds->data[0];
-  Vt*v2=self->bonds->data[1];
-  if(v1->tag!=VERB||v2->tag!=VERB)R st->udf;
-  vt*iv=Tget(Inverses,v2->val.verb->name);
-  if(!iv)R st->udf;
-  Vt*v=apM(st,v2,x);
-  v=apM(st,v1,v);R eR(st,iv,v,0,iv->rank[0]);}
-Vt*_cnjunder_d(St*st,vt*self,Vt*x,Vt*y){Vt*v1=self->bonds->data[0];
-  Vt*v2=self->bonds->data[1];
-  if(v1->tag!=VERB||v2->tag!=VERB)R st->udf;
-  vt*iv=Tget(Inverses,v2->val.verb->name);
-  if(!iv)R st->udf;
-  Vt*a=apM(st,v2,x);
-  Vt*b=apM(st,v2,y);
-  Vt*v=apD(st,v1,a,b);R eR(st,iv,v,0,iv->rank[0]);}
-Vt*_cnjcollect_m(St*st,vt*self,Vt*x){Vt*v1=self->bonds->data[0];
-  Vt*v2=self->bonds->data[1];
-  Ar*r=An();
-  if(v1->tag==VERB){LOOP{if(!VTp(apM(st,v1,x)))BR;
-      Ap(r,x);
-      x=apM(st,v2,x);}}elif(v1->tag==NUM){Z k=(Z)fabs(v1->val.number);
-    for(Z i=0;i<k;i++){Ap(r,x);
-      x=apM(st,v2,x);}}
-  R Vna(r);}
-Vt*_cnjcollect_d(St*st,vt*self,Vt*x,Vt*y){Vt*v1=self->bonds->data[0];
-  Vt*v2=self->bonds->data[1];
-  Ar*r=An();
-  if(v1->tag==VERB){LOOP{if(!VTp(apD(st,v1,x,y)))BR;
-      Ap(r,x);
-      x=apD(st,v2,x,y);}}elif(v1->tag==NUM){Z k=(Z)fabs(v1->val.number);
-    for(Z i=0;i<k;i++){Ap(r,x);
-      x=apD(st,v2,x,y);}}
-  R x;}
-#define CONJUNCTION(__name,__symb)\
-  vt*cnj##__name(St*st,Vt*x,Vt*y){\
-    vt*nv=vnew();\
-    nv->bonds=Ank(2);\
-    nv->bonds->data[0]=x;\
-    nv->bonds->data[1]=y;\
-    S rx=Vshow(x);\
-    S ry=Vshow(y);\
-    Z l=strlen(rx)+strlen(ry)+strlen(__symb)+1;\
-    nv->name=maa(l);\
-    snprintf(nv->name,l,"%s"__symb"%s",rx,ry);\
-    FR(rx);\
-    FR(ry);\
-    nv->rank[0]=0;\
-    nv->rank[1]=0;\
-    nv->rank[1]=0;\
-    nv->monad=_cnj##__name##_m;\
-    nv->dyad=_cnj##__name##_d;\
-    R nv;}
-CONJUNCTION(bond,";");
-CONJUNCTION(pick,"?.");
-CONJUNCTION(while,"?:");
-CONJUNCTION(rank,"\":");
-CONJUNCTION(monaddyad,";:");
-CONJUNCTION(if,"&:");
-CONJUNCTION(under,"^:");
-CONJUNCTION(collect,"\\:");
-advt CONJUNCTIONS[]={{";",N,cnjbond},     {"?.",N,cnjpick},{"?:",N,cnjwhile},   {"\":",N,cnjrank},{";:",N,cnjmonaddyad},{"&:",N,cnjif},{"^:",N,cnjunder},   {"\\:",N,cnjcollect}};
-#define FINDER(kind,rname,table)\
-  kind*G##rname(S s){\
-    for(Z i=0;i<AE(table);i++){\
-      if(strcmp(table[i].name,s)==0)\
-        R &table[i];}\
-    R N;}
-FINDER(vt,v,VERBS);
-FINDER(advt,adv,ADVERBS);
-FINDER(advt,cnj,CONJUNCTIONS);
-Nt*Nn(enum Ntag_t tag){Nt*node=ma(SO(Nt));
-  node->tag=tag;R node;}
-Nt*Nns(Ar*l){Nt*node=ma(SO(Nt));
-  node->tag=N_STRAND;
-  node->l=l;R node;}
-Nt*Nnl(Vt*v){Nt*node=ma(SO(Nt));
-  node->tag=N_LITERAL;
-  node->v=v;R node;}
-Nt*Nn1(enum Ntag_t tag,Nt*a){Nt*node=ma(SO(Nt));
-  node->tag=tag;
-  node->a=a;R node;}
-Nt*Nn2(enum Ntag_t tag,Nt*a,Nt*b){Nt*node=ma(SO(Nt));
-  node->tag=tag;
-  node->a=a;
-  node->b=b;R node;}
-Nt*Nn3(enum Ntag_t tag,Nt*a,Nt*b,Nt*c){Nt*node=ma(SO(Nt));
-  node->tag=tag;
-  node->a=a;
-  node->b=b;
-  node->c=c;R node;}
-typedef struct{Lt*lexer;
-  St*st;
-  Z pos;
-  Z end;
-  Z dp;
-  B bn;}Pt;
-Pt*Pnew(St*state){Pt*parser=ma(SO(Pt));
-  parser->st=state;R parser;}
-V Perror(Pt*parser,S s){fatal(s);}
-B Pdone(Pt*parser){R parser->pos>=parser->end;}
-Tkt*Plook(Pt*parser,Z offset){Z pos=parser->pos+offset;
-  if(pos>=parser->end)R N;R Ai(parser->lexer->tokens,pos);}
-B Pstop(Pt*parser){Tkt*tok=Plook(parser,0);
-  if(!tok)R T;R tok->tag==T_RPAR;}
-V Peat(Pt*parser){if(!Pdone(parser))parser->pos++;}
-Nt*PPexpr(Pt*parser);
-Nt*PPverb(Pt*parser){Tkt*tok=Plook(parser,0);
-  if(!tok||tok->tag!=T_PUNCT)R N;
-  vt*verb=Gv(tok->text);
-  if(!verb)R N;R Nnl(Vnv(verb));}
-Vt*_advwrapper_m(St*st,vt*self,Vt*x){advt*av=self->bonds->data[0];
-  if(xt!=VERB)R st->udf;R Vnv(av->adverb(st,x));}
-Vt*_advwrapper_d(St*st,vt*self,Vt*x,Vt*y){advt*av=self->bonds->data[0];
-  if(xt!=VERB)R st->udf;
-  vt*v=av->adverb(st,x);R eR(st,v,y,0,v->rank[0]);}
-Nt*PPadvatom(Pt*parser){Tkt*tok=Plook(parser,0);
-  if(!tok||tok->tag!=T_PUNCT)R N;
-  advt*adverb=Gadv(tok->text);
-  if(!adverb)R N;
-  vt*nv=vnew();
-  nv->name=sdup(tok->text);
-  nv->bonds=Ank(1);
-  nv->bonds->data[0]=adverb;
-  nv->rank[0]=0;
-  nv->rank[1]=0;
-  nv->rank[2]=0;
-  nv->monad=_advwrapper_m;
-  nv->dyad=_advwrapper_d;R Nnl(Vnv(nv));}
-Vt*_cnjwrapper_d(St*st,vt*self,Vt*x,Vt*y){advt*av=self->bonds->data[0];R Vnv(av->conjunction(st,x,y));}
-Nt*PPcnjatom(Pt*parser){Tkt*tok=Plook(parser,0);
-  if(!tok||tok->tag!=T_PUNCT)R N;
-  advt*adverb=Gcnj(tok->text);
-  if(!adverb)R N;
-  vt*nv=vnew();
-  nv->name=sdup(tok->text);
-  nv->bonds=Ank(1);
-  nv->bonds->data[0]=adverb;
-  nv->rank[0]=0;
-  nv->rank[1]=0;
-  nv->rank[2]=0;
-  nv->monad=N;
-  nv->dyad=_cnjwrapper_d;R Nnl(Vnv(nv));}
-Nt*PPatom(Pt*parser){Tkt*tok=Plook(parser,0);
-  Nt*node=N;
-  SW(tok->tag){CS T_RPAR:Perror(parser,"unmatched");
-  CS T_LPAR:Peat(parser);
-    tok=Plook(parser,0);
-    if(tok&&tok->tag==T_RPAR){node=Nnl(parser->st->unit);BR;}
-    parser->dp++;
-    node=PPexpr(parser);
-    if(parser->bn)node->dp=2;
-    else node->dp=parser->dp;
-    parser->dp--;
-    tok=Plook(parser,0);
-    if(!tok||tok->tag!=T_RPAR)Perror(parser,"unmatched");BR;
-  CS T_PUNCT:node=PPverb(parser);
-    if(!node)node=PPadvatom(parser);
-    if(!node)node=PPcnjatom(parser);
-    if(!node)Perror(parser,"parse");BR;
-  CS T_NUM:node=Nnl(Vnn(strtod(tok->text,N)));BR;
-  CS T_BNUM:{if(!tok->text[1])Perror(parser,"trailing-base");
-    I base=tok->text[0]=='x'?16:tok->text[0]=='b'?2:8;
-    node=
-        Nnl(Vnn(strtol(tok->text+1,N,base)));}BR;
-  CS T_NAME:node=Nnl(Vny(sdup(tok->text)));BR;
-  CS T_QUOTE:if(!*tok->text)node=Nnl(parser->st->unit);
-    elif(!*(tok->text+1))node=Nnl(Vnc(tok->text[0]));
-    else{Z z=strlen(tok->text);
-      Ar*r=Ank(z);
-      for(Z i=0;i<z;i++)r->data[i]=CHARS[(int)tok->text[i]];
-      node=Nnl(Vna(r));}BR;}
-  if(!node)Perror(parser,"parse");
-  Peat(parser);R node;}
-B isunb(St*st,S s){if(st->args->data){Ar*args=Ai(st->args,-1);
-    Z argc=args->length-1;
-    if(argc==2&&strcmp(s,"y")==0)R F;
-    elif(strcmp(s,"x")==0)R F;}elif(Thas(st->env,s))R F;R T;}
-Nt*PPa(Pt*parser,Nt*a,enum Tkt tag){Tkt*tok;
-  if((tok=Plook(parser,0))&&(tok->tag==tag||(tag==T_NUM&&tok->tag==T_BNUM))){if(tag==T_NAME&&!isunb(parser->st,tok->text))R N;
-    Ar*as=An();
-    Ap(as,a->v);
-    do{if(tag==T_NAME&&tok->tag==T_NAME&&!isunb(parser->st,tok->text))BR;
-      a=PPatom(parser);
-      Ap(as,a->v);}WH((tok=Plook(parser,0))&&(tok->tag==tag||(tag==T_NUM&&tok->tag==T_BNUM)));R Nnl(Vna(as));}
-  R N;}
-Nt*_PPnoun(Pt*parser){Nt*n;
-  Nt*a=PPatom(parser);
-  if(a->tag==N_LITERAL&&a->v->tag==NUM&&(n=PPa(parser,a,T_NUM)))R n;
-  elif(a->tag==N_LITERAL&&a->v->tag==SYM&&isunb(parser->st,a->v->val.symbol)&&(n=PPa(parser,a,T_NAME)))R n;
-  elif(a->tag==N_LITERAL&&((a->v->tag==ARRAY&&Cap(a->v->val.array))||a->v->tag==CHAR)&&(n=PPa(parser,a,T_QUOTE)))R n;R a;}
-Nt*PPnoun(Pt*parser,B flat){Nt*a=flat?PPatom(parser):_PPnoun(parser);
-  Tkt*tok;
-  if((tok=Plook(parser,0))&&tok->tag==T_PUNCT&&strcmp(tok->text,",:")==0){Peat(parser);
-    Ar*l=An();
-    Ap(l,a);
-    LOOP{if(Pstop(parser))Perror(parser,"trailing-strand");
-      a=flat?PPatom(parser):_PPnoun(parser);
-      Ap(l,a);
-      if(!((tok=Plook(parser,0))&&tok->tag==T_PUNCT&&strcmp(tok->text,",:")==0))BR;
-      Peat(parser);}
-    R Nns(l);}
-  R a;}
-B Nisv(Pt*parser,Nt*n){Vt*v;
-  if(n->tag==N_FUN)R T;
-  elif(n->tag==N_ADV||n->tag==N_CONJ||n->tag==N_PARTIAL_CONJ)R T;
-  elif(n->tag==N_FORK||n->tag==N_HOOK||n->tag==N_BOND||n->tag==N_OVER)R T;
-  elif(n->tag==N_LITERAL&&n->v->tag==VERB)R T;
-  elif(n->tag==N_LITERAL&&n->v->tag==SYM&&(v=Tget(parser->st->env,n->v->val.symbol))&&v->tag==VERB)R T;R F;}
-Nt*PPadv(Pt*parser,Nt*v,bool*flag){Tkt*tok;
-  advt*adv;
-  Nt*t;
-  LOOP{tok=Plook(parser,0);
-    if(!tok||tok->tag!=T_PUNCT)BR;
-    if((adv=Gadv(tok->text))){if(flag)*flag=T;
-      Peat(parser);
-      t=Nn(N_ADV);
-      t->av=adv;
-      t->a=v;
-      v=t;}else BR;}
-  R v;}
-Nt*PPcnj(Pt*parser,Nt*v,bool*flag){Tkt*tok;
-  advt*adv;
-  Nt*t;
-  LOOP{tok=Plook(parser,0);
-    if(!tok||tok->tag!=T_PUNCT)BR;
-    if((adv=Gcnj(tok->text))){if(flag)*flag=T;
-      Peat(parser);
-      if(Pstop(parser)){t=Nn(N_PARTIAL_CONJ);
-        t->av=adv;
-        t->a=v;}else{t=Nn(N_CONJ);
-        t->av=adv;
-        t->a=v;
-        t->b=PPnoun(parser,T);}
-      v=t;}else BR;}
-  R v;}
-B is_apply(Nt*n){R n->tag==N_LITERAL&&n->v->tag==VERB&&(strcmp(n->v->val.verb->name,"`.")==0||strcmp(n->v->val.verb->name,"`:")==0);}
-B is_obverse(Nt*n){R n->tag==N_LITERAL&&n->v->tag==VERB&&strcmp(n->v->val.verb->name,"::")==0;}
-Nt*PPexpr(Pt*parser){Tkt*tmp;
-  Ar*ns=An();
-  WH(!Pstop(parser)){if(!ns->data&&(tmp=Plook(parser,0))&&tmp->tag==T_PUNCT&&strcmp(tmp->text,":")==0){Peat(parser);
-      Nt*r=PPexpr(parser);
-      if(!r)r=Nnl(parser->st->nil);R Nn1(N_FUN,r);}
-    Nt*n=PPnoun(parser,F);
-    if(!ns->data&&n->tag==N_LITERAL&&n->v->tag==SYM&&(tmp=Plook(parser,0))&&tmp->tag==T_PUNCT&&strcmp(tmp->text,":")==0){Peat(parser);
-      B t=parser->bn;
-      parser->bn=T;
-      Nt*r=PPexpr(parser);
-      parser->bn=t;R Nn2(N_BIND,n,r);}
-    LOOP{B flag=F;
-      n=PPadv(parser,n,&flag);
-      n=PPcnj(parser,n,&flag);
-      if(!flag)BR;}
-    Ap(ns,n);}
-  Z len;
-  Nt*l,*m,*r;
-  LOOP{len=ns->length;
-    if(len<2)BR;
-    if(len>=3&&(is_apply(Ai(ns,-2))||is_obverse(Ai(ns,-2)))&&Nisv(parser,Ai(ns,-1))){r=AP(ns);
-      m=AP(ns);
-      l=AP(ns);
-      Ap(ns,Nn3(N_DYAD,m,l,r));}elif(len>=3&&!Nisv(parser,Ai(ns,-1))&&Nisv(parser,Ai(ns,-2))&&!Nisv(parser,Ai(ns,-3))){r=AP(ns);
-      m=AP(ns);
-      l=AP(ns);
-      Ap(ns,Nn3(N_DYAD,m,l,r));}elif(len>=3&&Nisv(parser,Ai(ns,-1))&&Nisv(parser,Ai(ns,-2))&&Nisv(parser,Ai(ns,-3))){r=AP(ns);
-      m=AP(ns);
-      l=AP(ns);
-      Ap(ns,Nn3(N_FORK,l,m,r));}elif(len>=3&&Nisv(parser,Ai(ns,-1))&&Nisv(parser,Ai(ns,-2))&&!Nisv(parser,Ai(ns,-3))){r=AP(ns);
-      m=AP(ns);
-      l=AP(ns);
-      Ap(ns,Nn3(N_OVER,l,m,r));}elif(len>=2&&is_apply(Ai(ns,-1))){r=AP(ns);
-      l=AP(ns);
-      Ap(ns,Nn2(N_BOND,r,l));}elif(len>=2&&!Nisv(parser,Ai(ns,-1))&&Nisv(parser,Ai(ns,-2))){r=AP(ns);
-      l=AP(ns);
-      Ap(ns,Nn2(N_MONAD,l,r));}elif(len>=2&&Nisv(parser,Ai(ns,-1))&&Nisv(parser,Ai(ns,-2))){r=AP(ns);
-      l=AP(ns);
-      Ap(ns,Nn2(N_HOOK,l,r));}elif(len>=2&&Nisv(parser,Ai(ns,-1))&&!Nisv(parser,Ai(ns,-2))){r=AP(ns);
-      l=AP(ns);
-      Ap(ns,Nn2(N_BOND,r,l));}elif(len>=3){r=AP(ns);
-      m=AP(ns);
-      l=AP(ns);
-      Ap(ns,Nn3(N_INDEX2,m,l,r));}elif(len>=2){r=AP(ns);
-      l=AP(ns);
-      Ap(ns,Nn2(N_INDEX1,l,r));}}
-  R ns->data?ns->data[0]:N;}
-Nt*Pparse(Pt*parser,Lt*lexer){parser->lexer=lexer;
-  parser->pos=0;
-  parser->end=parser->lexer->tokens->length;
-  Nt*node=PPexpr(parser);
-  if(!Pdone(parser)){Tkt*tok=Plook(parser,0);
-    if(tok&&tok->tag==T_RPAR)Perror(parser,"unmatched");
-    Perror(parser,"parse");}
-  R node;}
-Vt*Srun(St*st,S program){Lt*lexer=Lnew();
-  Llex(lexer,program);
-  Pt*parser=Pnew(st);
-  Nt*node=Pparse(parser,lexer);
-  Ar*t=lexer->tokens;
-  for(Z i=0;i<t->length;i++){Tkt*tok=t->data[i];
-    if(tok->text)FR(tok->text);
-    FR(tok);}
-  FR(t->data);
-  FR(t);
-  Vt*r=Swalk(st,node);
-  FR(parser);R r;}
-cS VHELP =\
-":  monadic const         create a function that always yields x" "\n"\
-":  dyadic  bind          bind y to symbol x" "\n"\
-":: monadic unbind        unbind symbol x" "\n"\
-":: dyadic  obverse       insert inverse for x" "\n"\
-"+  monadic flip          transpose matrix" "\n"\
-"+  dyadic  plus          add numbers" "\n"\
-"+. monadic fibonacci     compute xth fibonacci number" "\n"\
-"+. dyadic  gcd           compute gcd(x, y)" "\n"\
-"+: monadic sin           compute sin(x)" "\n"\
-"+: dyadic  combine       combine digits of x and y, same as 10_.(10_:),(10_:)" "\n"\
-"-  monadic negate        negate number" "\n"\
-"-  dyadic  minus         subtract numbers" "\n"\
-"*  monadic first         yield first element of x" "\n"\
-"*  dyadic  times         multiply numbers" "\n"\
-"*. monadic factorial     x!" "\n"\
-"*. dyadic  lcm           compute lcm(x, y)" "\n"\
-"*: monadic double        x * 2" "\n"\
-"*: dyadic  replicate     repeat y x times" "\n"\
-"%  monadic reciprocal    1 / x" "\n"\
-"%  dyadic  divide        divide numbers" "\n"\
-"%. monadic sqrt          compute square root of x" "\n"\
-"%. dyadic  root          compute xth root of y" "\n"\
-"%: monadic halve         x % 2" "\n"\
-"%: dyadic  idivide       same as % divide, but result is always integer" "\n"\
-"!  monadic enum          [0, x)" "\n"\
-"!  dyadic  mod           modulo of numbers" "\n"\
-"!. monadic iota          [1, x]" "\n"\
-"!. dyadic  range         [x, y] (also works for chars and even if x > y)" "\n"\
-"!: monadic odometer      !:10 10 is 0 0,:0 1,: ... 1 0,:1 1,: ... 9 8,:9 9" "\n"\
-"!: dyadic  chunks        split y into x-sized chunks" "\n"\
-"^  monadic exp           e^x" "\n"\
-"^  dyadic  power         raise number to a power" "\n"\
-"^. monadic nlog          ln(x)" "\n"\
-"^. dyadic  log           log(y)/log(x)" "\n"\
-"=  monadic permute       generate permutations of x" "\n"\
-"=  dyadic  equals        test whether x and y are equal" "\n"\
-"=. monadic occurences    count occurences of elts, =.'Hello World!' is 0 0 0 1 0 0 0 1 0 2 0 0" "\n"\
-"=. dyadic  mask          mask one array in another, 'abxyzabayxxyabxyk'=.'xy' is 0 0 1 1 0 0 0 0 0 0 2 2 0 0 3 3 0" "\n"\
-"=: monadic classify      assign unique index to each unique elt, =:'Hello World!' is 0 1 2 2 3 4 5 3 6 2 7 8" "\n"\
-"=: dyadic  match         same as = equals, but rank 0, so compares x and y as whole" "\n"\
-"~  monadic not           logical not, nil udf () 0 4t.0 are not truthy, everything else is truthy" "\n"\
-"~  dyadic  notequals     test whether x and y are not equal" "\n"\
-"~. monadic sign          sign of x, -1 for negative, 0 for 0, 1 for positive" "\n"\
-"~. dyadic  insert        insert x between elts of y, 0~.1 2 3 is 1 0 2 0 3" "\n"\
-"~: dyadic  notmatch      rank 0 version of ~ notequals" "\n"\
-"<  monadic pred          x - 1" "\n"\
-"<  dyadic  less          test whether x is lesser than y" "\n"\
-"<. monadic floor         round x down" "\n"\
-"<. dyadic  lesseq        test whether x is equal or lesser than y" "\n"\
-"<: monadic gradedown     indices of array sorted descending" "\n"\
-"<: dyadic  nudgeleft     shift elts of y to the left filling gap with x" "\n"\
-">  monadic succ          x + 1" "\n"\
-">  dyadic  greater       test whether x is greater than y" "\n"\
-">. monadic ceil          round x up" "\n"\
-">. dyadic  greatereq     test whether x is equal or greater than y" "\n"\
-">: monadic gradeup       indices of array sorted ascending" "\n"\
-">: dyadic  nudgeright    shift elts of y to the right filling gap with x" "\n"\
-",  monadic enlist        put x into 1-elt array" "\n"\
-",  dyadic  join          concat x and y" "\n"\
-",. monadic enfile        same as , enlist but with infinite rank, ,.1 2 3 is (,1),:(,2),:(,3)" "\n"\
-",. dyadic  enpair        put x and y into 2-elt array" "\n"\
-"#  monadic count         yield count of elts of x" "\n"\
-"#  dyadic  take          take x first elts of y (or last if x < 0)" "\n"\
-"#. monadic where         #.0 0 1 0 1 0 is 2 4" "\n"\
-"#. dyadic  copy          repeat each elt of x by corresponding number in y, 5 2 3 3#.0 2 2 1 is 2 2 3 3 3" "\n"\
-"#: monadic group         #:'mississippi' is (,0),:1 4 7 10,:2 3 5 6,:8 9" "\n"\
-"#: dyadic  buckets       group elts of y into buckets according to x, e.g. 0 -1 -1 2 0#:a b c d e is (a,.e),:(),:(,d)" "\n"\
-"_  monadic nub           mark all unique elts of x, e.g. _'abracadabra' yields 1 1 1 0 1 0 1 0 0 0 0" "\n"\
-"_  dyadic  drop          remove first x elts of y (or last if x < 0)" "\n"\
-"_. monadic unbits        _.1 0 1 is 5" "\n"\
-"_. dyadic  unbase        10_.4 5 6 is 456" "\n"\
-"_: monadic bits          _:5 is 1 0 1" "\n"\
-"_: dyadic  base          10_:4242 is 4 2 4 2" "\n"\
-"?  monadic unique        distinct elts of x, same as ]#._" "\n"\
-"?  dyadic  find          find all indices of x in y" "\n"\
-"&  monadic flatten       flatten an array, same as ,//." "\n"\
-"&  dyadic  minand        get min of two numbers (logical and for 0/1s)" "\n"\
-"|  monadic reverse       reverse an array" "\n"\
-"|  dyadic  maxor         get max of two numbers (for 0/1s is same as logical or)" "\n"\
-"|. monadic round         round x" "\n"\
-"|. dyadic  rotate        rotate array x times clockwise (-x for counterclockwise)" "\n"\
-"|: monadic depth         find max depth of x, |:,,,y yields 3" "\n"\
-"|: dyadic  windows       yields all contiguous x-sized subarrays of y" "\n"\
-"@  monadic abs           |x|" "\n"\
-"@  dyadic  at            pick elts from x by indices from y" "\n"\
-"@. monadic shuffle       shuffle elts of x" "\n"\
-"@. dyadic  member        check whether x is in y" "\n"\
-"@: monadic infix         shortcut for }{:" "\n"\
-"@: dyadic  indexof       yield index of x in y or #y if x not in y" "\n"\
-"{  monadic head          first two elts of x, same as 2#" "\n"\
-"{  dyadic  bin           bin search, e.g. 1 3 5 7 9{8 9 0 yields 3 4 -1" "\n"\
-"{. monadic tail          last elt of x" "\n"\
-"{. dyadic  cut           1 3{.!.5 yields 2 3,:4 5" "\n"\
-"{: monadic prefixes      prefixes of x, same as |}.\\." "\n"\
-"{: dyadic  shl           x << y" "\n"\
-"}  monadic behead        all elts of x except first, same as 1_" "\n"\
-"}  dyadic  xor           x ^ y" "\n"\
-"}. monadic curtail       all elts of x except last, same as -1_" "\n"\
-"}: monadic suffixes      suffixes of x, same as }.\\." "\n"\
-"}: dyadic  shr           x >> y" "\n"\
-"[  monadic factors       compute prime factors of x" "\n"\
-"[  dyadic  left          yield x" "\n"\
-"[. monadic bnot          ~x" "\n"\
-"[. dyadic  bor           x | y" "\n"\
-"[: monadic primes        find primes in range [2, x]" "\n"\
-"[: dyadic  parts         split y into x parts" "\n"\
-"]  monadic same          yield x (i.e. identity)" "\n"\
-"]  dyadic  right         yield y (i.e. right argument)" "\n"\
-"]. monadic sort          sort x ascending, shortcut for ]@>:" "\n"\
-"]. dyadic  outof         the number of ways of picking x balls from a bag of y balls, e.g. 5].10 is 252" "\n"\
-"]: monadic unsort        sort x descending, shortcut for ]@<:" "\n"\
-"]: dyadic  explode       split y by delim x" "\n"\
-"`. monadic symbol        cast x to a symbol" "\n"\
-"`. dyadic  apply1        apply x to y" "\n"\
-"`: monadic square        x ^ 2" "\n"\
-"`: dyadic  apply2        apply x to y (y is 2-elt array of args)" "\n"\
-"$  monadic shape         yield shape of x" "\n"\
-"$  dyadic  reshape       reshape y to shape x" "\n"\
-"$. monadic repr          yield string repr of x" "\n"\
-"$. dyadic  format        format y by template x, e.g. '{0}+{1}*{-1}+_'$.1 2 3 4 is 1+2*4+1" "\n"\
-"$: monadic eye           identity matrix of size x" "\n"\
-"$: dyadic  implode       join y inserting x between" "\n"\
-"";
-cS V2HELP =\
-"d. dyadic  delete        delete elt from y by index x" "\n"\
-"p. monadic print         print x" "\n"\
-"P. monadic println       print x and a \\n" "\n"\
-"c. monadic putch         print char x" "\n"\
-"s. monadic selfref1      monadic reference to current function or rhs of bind" "\n"\
-"s. dyadic  selfref2      dyadic reference to current function or rhs of bind" "\n"\
-"F. monadic read          read file (x=0 to read stdin)" "\n"\
-"F. dyadic  write         write file (y=0 to write to stderr)" "\n"\
-"t. monadic type          type of x, array=0, verb=1, symbol=2, number=3, char=4, nil=5, udf=6" "\n"\
-"r. monadic deal          yield random elt of x" "\n"\
-"r. dyadic  roll          roll xdy (note: y is 0-based, so >xr.y for 1-based)" "\n"\
-"e. monadic eval          eval expression, yields udf on parse error" "\n"\
-"i. monadic import        load and eval source file" "\n"\
-"i. dyadic  foreign       call external function (lhs is array of arguments), e.g. .5i.'libm.so:dd:sin'" "\n"\
-"y. monadic system        exec system command (yields output)" "\n"\
-"y. dyadic  system2       exec system command with input" "\n"\
-"E. monadic exit          exit with exit code" "\n"\
-"L. monadic lines         shortcut for (4t.10)]:" "\n"\
-"L. dyadic  tackleft      prepend x to y" "\n"\
-"R. dyadic  tackright     append x to y" "\n"\
-"v. monadic value         get value of var x (udf if not defined)" "\n"\
-"x. monadic show          identity for strings, same as $ repr for other" "\n"\
-"x. dyadic  rematch       match str y with regex (PCRE) x" "\n"\
-"X. dyadic  extract       extract all matches of regex x from y" "\n"\
-"";
-cS AHELP =\
-"f\"         each          >\"1 2 3 yields 2 3 4" "\n"\
-"xf\"        merge         1 2 3,\"a b c yields (1,.a),:(2,.b),:(3,.c)" "\n"\
-"f\".        eachprior     -\".1 2 2 3 5 6 yields 1 0 1 2 1" "\n"\
-"xf\".       eachpriorwith 0-\".1 2 2 3 5 6 yields 1 1 0 1 2 1" "\n"\
-"f/         fold          +/1 2 3 yields 6" "\n"\
-"xf/        foldwith      1+/1 2 3 yields 7" "\n"\
-"f\\         scan          +\\1 2 3 yields 1 3 6" "\n"\
-"xf\\        scanwith      1+\\1 2 3 yields 1 2 4 7" "\n"\
-"f/.        converge      1;_/.1 2 3 yields ()" "\n"\
-"f\\.        converges     1;_\\.1 2 3 yields 1 2 3,:2 3,:(,3),:()" "\n"\
-"xf/.       eachright     1-/.1 2 3 yields 0 1 2" "\n"\
-"xf\\.       eachleft      1-\\.1 2 3 yields 0 -1 -2" "\n"\
-"f\":        rank          #\":1 2 3$1 yields 3 3, #\":inf 2 3$1 yields 1 1 1,:1 1 1" "\n"\
-"xf\":       rank2         1 2 3 *:\":1 1 2 3 yields (,1),:2 2,:3 3 3" "\n"\
-"n`         amend         'gw'0 3`'cross' yields 'grows'" "\n"\
-"f&.        filter        >;0&.-2!.2 yields 1 2, basically shortcut for ]#.f" "\n"\
-"f/:        span          =;' '/:'x y z' yields (,'x'),:(,'y'),:(,'z')" "\n"\
-"xf/:       stencil       3+//:!10 yields 3 6 9 12 15 18 21 24, shortcut for f\"x|:" "\n"\
-"f;.        reflex        *;.5 yields 25, 5%;.2 yields 0.4" "\n"\
-"";
-cS CHELP =\
-"f;g        bond          */;!.5 yields 120, +;1 5 yields 6, 5;- 1 yields 4" "\n"\
-"f?.x       pick          >;5?.((2*),:<)\"3 6 yields 6 5" "\n"\
-"f?:F       while         <;5?:>0 yields 5" "\n"\
-"n?:f       repeat        5?:*;2 1 yields 32" "\n"\
-"a\\:f       collect       same as while/repeat, but yields array of intermediate iterations" "\n"\
-"f&:F       if            1+&:+2 yields 2" "\n"\
-"f;:F       monaddyad     -;:+5 yields -5, 1-;:+5 yields 6" "\n"\
-"";
-cS IHELP =\
-"inverse of a function f is a function ~f that undoes the effect of f" "\n"\
-"\n"\
-"f::~f  obverse  define inverse ~f for f" "\n"\
-"\n"\
-"f-:x       inverse       ~fx" "\n"\
-"xf-:y      inverse2      (~fx)~f~fx" "\n"\
-"f^:Fx      under         ~FfFx" "\n"\
-"xf^:Fx     under2        ~F(Fx)f(Fx)" "\n"\
-"";
-cS SHELP =\
-"/ comment" "\n"\
-"5+5 / also comment" "\n"\
-"5+5/not comment (no whitespace before /)" "\n"\
-"nil udf                   / special, nil and undefined" "\n"\
-"'a'%2                     / = nan, nan used to denote illegal numeric operation" "\n"\
-"+1 2 3                    / = udf, attempt to transpose flat vector, udf/undefined used to denote illegal operation" "\n"\
-"5 5.5 -5 42               / number (double-precision floats)" "\n"\
-"1`000 1`000`000           /" "\n"\
-".5 .429                   /" "\n"\
-"0xff 0o4 0b0101           /" "\n"\
-"nan inf                   /" "\n"\
-"'a' 'b' 'g'               / chars (bytes)" "\n"\
-"4t.0                      / 0 NUL byte" "\n"\
-"(4t.0),:(4t.16),:(4t.22)  /" "\n"\
-"1 2 3                     / numbers array" "\n"\
-"'hello world!' 'bla''bla' / quote, array of chars" "\n"\
-",'a'                      / 1-char string" "\n"\
-",1                        / 1-elt array" "\n"\
-"()                        / unit, empty array" "\n"\
-"1,:(5+5),:1 2 3           / strand, mixed array literal" "\n"\
-"-1                        / negative num literal" "\n"\
-"- 1                       / application of - negate to 1" "\n"\
-"-1 -2 -3                  / array of negative nums" "\n"\
-"- 1 2 3                   / application of - negate to an array of nums" "\n"\
-"5-5                       / array of numbers 5 and -5" "\n"\
-"5- 5                      / 5 minus 5" "\n"\
-"+                         / verb" "\n"\
-"5+5                       / dyadic expr" "\n"\
-"#1 2 3                    / monadic expr (no left side)" "\n"\
-"+/ *;.                    / adverb" "\n"\
-"+;1 -;* +^:^.             / conjunction" "\n"\
-":x+y                      / function literal" "\n"\
-":1                        / function that always yields 1" "\n"\
-"x:123                     / bind name" "\n"\
-"sq:*;.                    /" "\n"\
-"fac:*/1+!                 / bind function" "\n"\
-"f:x+y                     /" "\n"\
-"f:-x                      / overload function by arity" "\n"\
-"f 5                       / = -5" "\n"\
-"5 f 5                     / = 10" "\n"\
-"*/!.                      / hook, fgx -> f(g(x)), xfgy -> f(g(x, y))" "\n"\
-"+/%#                      / fork, fghx -> g(f(x), h(x)), xfghy -> g(f(x), h(y))" "\n"\
-"1+!                       / over, nfgx -> f(n, g(x)), xnfgy -> f(n, g(x, y))" "\n"\
-"1+                        / bond, nfx -> f(n, x), xnfy -> f(n, f(x, y))" "\n";
-cS HELP = "\\0\thelp on syntax\n"\
-"\\+\thelp on verbs\n"\
-"\\a\thelp on additional verbs\n"\
-"\\\"\thelp on adverbs\n"\
-"\\;\thelp on conjunctions\n"\
-"\\-:\thelp on inverses\n";
-cS VSTR=VER " " __DATE__;
-V jkexec(St*st,FILE*fd,B isrepl,S*s){Vt*v=N;
-  Ar*r;
-  if(!isrepl)r=An();
-  LOOP{Bt*buffer;
-    C line[256];
-    buffer=Bnew();
-    if(isrepl)putc('\t',stdout);
-    if(!fgets(line,SO(line),fd))BR;
-    if(isrepl){if(strcmp(line,"\\\\\n")==0)BR;
-      elif(strcmp(line,"\\\n")==0){printf("%s",HELP);CN;}elif(strcmp(line,"\\0\n")==0){printf("%s",SHELP);CN;}elif(strcmp(line,"\\+\n")==0){printf("%s",VHELP);CN;}elif(strcmp(line,"\\a\n")==0){printf("%s",V2HELP);CN;}elif(strcmp(line,"\\\"\n")==0){printf("%s",AHELP);CN;}elif(strcmp(line,"\\;\n")==0){printf("%s",CHELP);CN;}elif(strcmp(line,"\\-:\n")==0){printf("%s",IHELP);CN;}}
-    WH(strlen(line)>2&&strcmp(line+strlen(line)-3,"..\n")==0){line[strlen(line)-3]=0;
-      BappendS(buffer,line);
-      if(isrepl)putc('\t',stdout);
-      if(!fgets(line,SO(line),fd))R;}
-    BappendS(buffer,line);
-    *s=Bread(buffer);
-    v=Srun(st,*s);
-    FR(*s);
-    *s=N;
-    if(isrepl&&v->tag!=NIL){Tset(st->env,"it",v);
-      S s=Vshow(v);
-      fputs(s,stdout);
-      FR(s);
-      if(isrepl)putc('\n',stdout);}elif(!isrepl&&v&&v->tag!=NIL)Ap(r,v);}
-  if(!isrepl&&r->data){S s=Vshow(Ai(r,-1));
-    fputs(s,stdout);
-    FR(s);}}
-I main(I argc,S*argv){GC_INIT();
+#define DEFVERB(__symb, __rm, __rl, __rr, __monad, __dyad)                     \
+  {__symb, {__rm, __rl, __rr}, NULL, false, false, verb_##__monad, verb_##__dyad}
+#define DEFVERBD(__symb, __rm, __rl, __rr, __monad, __dyad)                    \
+  {__symb ".", {__rm, __rl, __rr}, NULL, false, false, verb_##__monad, verb_##__dyad}
+#define DEFVERBC(__symb, __rm, __rl, __rr, __monad, __dyad)                    \
+  {__symb ":", {__rm, __rl, __rr}, NULL, false, false, verb_##__monad, verb_##__dyad}
+
+verb_t VERBS[] = {
+    DEFVERB(":", 0, 0, 0, const, bind),
+    DEFVERBC(":", 0, 0, 0, udf1, obverse),
+    DEFVERB("+", 0, X, X, flip, plus),
+    DEFVERBD("+", X, X, X, fibonacci, gcd),
+    DEFVERBC("+", X, X, X, sin, combine),
+    DEFVERB("-", X, X, X, negate, minus),
+    DEFVERBD("-", X, X, X, atan, atan2),
+    DEFVERB("*", 0, X, X, first, times),
+    DEFVERBD("*", X, X, X, factorial, lcm),
+    DEFVERBC("*", X, X, 0, double, replicate),
+    DEFVERB("%", X, X, X, reciprocal, divide),
+    DEFVERBD("%", X, X, X, sqrt, root),
+    DEFVERBC("%", X, X, X, halve, idivide),
+    DEFVERB("!", X, X, X, enum, mod),
+    DEFVERBD("!", X, X, X, iota, range),
+    DEFVERBC("!", 0, X, 0, odometer, chunks),
+    DEFVERB("^", X, X, X, exp, power),
+    DEFVERBD("^", X, X, X, nlog, log),
+    DEFVERB("=", 0, X, X, permute, equals),
+    DEFVERBD("=", 0, 0, 0, occurences, mask),
+    DEFVERBC("=", 0, 0, 0, classify, equals),
+    DEFVERB("~", X, X, X, not, not_equals),
+    DEFVERBD("~", X, 0, 0, sign, insert),
+    DEFVERBC("~", 0, 0, 0, not, not_equals),
+    DEFVERB("<", X, X, X, pred, less),
+    DEFVERBD("<", X, X, X, floor, lesseq),
+    DEFVERBC("<", 0, X, 0, gradedown, nudge_left),
+    DEFVERB(">", X, X, X, succ, greater),
+    DEFVERBD(">", X, X, X, ceil, greatereq),
+    DEFVERBC(">", 0, X, 0, gradeup, nudge_right),
+    DEFVERB(",", 0, 0, 0, enlist, join),
+    DEFVERBD(",", X, 0, 0, enlist, enpair),
+    DEFVERB("#", 0, X, 0, count, take),
+    DEFVERBD("#", 0, 0, 0, where, copy),
+    DEFVERBC("#", 0, 0, 0, group, buckets),
+    DEFVERB("_", 0, X, 0, nub, drop),
+    DEFVERBD("_", 0, X, 0, unbits, unbase),
+    DEFVERBC("_", X, X, X, bits, base),
+    DEFVERB("?", 0, 0, 0, unique, find),
+    DEFVERB("&", 0, X, X, flatten, minand),
+    DEFVERB("|", 0, X, X, reverse, maxor),
+    DEFVERBD("|", X, X, 0, round, rotate),
+    DEFVERBC("|", 0, X, 0, depth, windows),
+    DEFVERB("@", X, 0, X, abs, at),
+    DEFVERBD("@", 0, 0, 0, shuffle, member),
+    DEFVERB("{", 0, 0, 0, head, bin),
+    DEFVERBD("{", 0, 0, 0, tail, cut),
+    DEFVERBC("{", 0, X, X, prefixes, shl),
+    DEFVERB("}", 0, X, X, behead, xor),
+    DEFVERBD("}", 0, 0, 0, curtail, band),
+    DEFVERBC("}", 0, X, X, suffixes, shr),
+    DEFVERB("[", X, 0, 0, factors, left),
+    DEFVERBD("[", X, X, X, bnot, bor),
+    DEFVERBC("[", X, X, 0, primes, parts),
+    DEFVERB("]", 0, 0, 0, same, right),
+    DEFVERBD("]", 0, X, X, sort, outof),
+    DEFVERBC("]", 0, 0, 0, unsort, explode),
+    DEFVERBD("`", 0, 0, 0, symbol, apply1),
+    DEFVERBC("`", 0, 0, 0, square, apply2),
+    DEFVERB("$", 0, 0, 0, shape, reshape),
+    DEFVERBD("$", 0, 0, 0, repr, format),
+    DEFVERBC("$", X, 0, 0, eye, implode),
+
+    DEFVERBD("p", 0, 0, 0, print, udf2),
+    DEFVERBD("P", 0, 0, 0, println, udf2),
+    DEFVERBD("f", 0, 0, 0, selfref1, selfref2),
+    DEFVERBD("F", 0, 0, 0, read, write),
+    DEFVERBD("r", 0, X, X, deal, roll),
+    DEFVERBD("t", 0, 0, 0, type, cast),
+    DEFVERBD("E", 0, 0, 0, exit, udf2),
+    DEFVERBD("y", 0, 0, 0, system, system2),
+    DEFVERBD("e", 0, 0, 0, eval, udf2),
+    DEFVERBD("i", 0, 0, 0, import, udf2)
+};
+
+value_t *_adverb_fold_monad(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag != ARRAY || list_empty(x->val.array))
+    return x;
+
+  value_t *_v = self->bonds->value;
+  if (_v->tag != VERB)
+    return state->udf;
+
+  verb_t *v = _v->val.verb;
+
+  value_t *t = x->val.array->value;
+  list_t *tx = x->val.array->next;
+
+  while (tx) {
+    t = together(state, v, t, tx->value, 0, 0, v->rank[1], v->rank[2]);
+
+    tx = tx->next;
+  }
+
+  return t;
+}
+
+value_t *_adverb_fold_dyad(interpreter_t *state, verb_t *self, value_t *x,
+                           value_t *y) {
+  if (y->tag != ARRAY || list_empty(y->val.array))
+    return y;
+
+  value_t *_v = self->bonds->value;
+  if (_v->tag != VERB)
+    return state->udf;
+
+  verb_t *v = _v->val.verb;
+
+  value_t *t = x;
+  list_t *ty = y->val.array;
+
+  while (ty) {
+    t = together(state, v, t, ty->value, 0, 0, v->rank[1], v->rank[2]);
+
+    ty = ty->next;
+  }
+
+  return t;
+}
+
+value_t *_adverb_scan_monad(interpreter_t *state, verb_t *self, value_t *x) {
+  if (x->tag != ARRAY || list_empty(x->val.array))
+    return x;
+
+  value_t *_v = self->bonds->value;
+  if (_v->tag != VERB)
+    return state->udf;
+
+  verb_t *v = _v->val.verb;
+
+  list_t *r = list_new();
+
+  value_t *t = x->val.array->value;
+  list_t *tx = x->val.array->next;
+
+  list_push(r, t);
+
+  while (tx) {
+    t = together(state, v, t, tx->value, 0, 0, v->rank[1], v->rank[2]);
+
+    list_push(r, t);
+
+    tx = tx->next;
+  }
+
+  return value_new_array(r);
+}
+
+value_t *_adverb_scan_dyad(interpreter_t *state, verb_t *self, value_t *x,
+                           value_t *y) {
+  if (y->tag != ARRAY || list_empty(y->val.array))
+    return y;
+
+  value_t *_v = self->bonds->value;
+  if (_v->tag != VERB)
+    return state->udf;
+
+  verb_t *v = _v->val.verb;
+
+  list_t *r = list_new();
+
+  value_t *t = x;
+  list_t *ty = y->val.array;
+
+  list_push(r, t);
+
+  while (ty) {
+    t = together(state, v, t, ty->value, 0, 0, v->rank[1], v->rank[2]);
+
+    list_push(r, t);
+
+    ty = ty->next;
+  }
+
+  return value_new_array(r);
+}
+
+value_t *_adverb_each_monad(interpreter_t *state, verb_t *self, value_t *x) {
+  value_t *_v = self->bonds->value;
+  if (_v->tag != VERB)
+    return state->udf;
+
+  verb_t *v = _v->val.verb;
+
+  if (x->tag != ARRAY)
+    return each_rank(state, v, x, 0, 1);
+
+  if (list_empty(x->val.array))
+    return x;
+
+  return each_rank(state, v, x, 0, 1);
+}
+
+value_t *_adverb_each_dyad(interpreter_t *state, verb_t *self, value_t *x,
+                           value_t *y) {
+  value_t *_v = self->bonds->value;
+  if (_v->tag != VERB)
+    return state->udf;
+
+  verb_t *v = _v->val.verb;
+
+  if (x->tag != ARRAY)
+    x = verb_enlist(state, NULL, x);
+
+  if (y->tag != ARRAY)
+    y = verb_enlist(state, NULL, y);
+
+  list_t *r = list_new();
+  list_t *tx = x->val.array;
+  list_t *ty = y->val.array;
+
+  while (tx && ty) {
+    list_push(r, together(state, v, tx->value, ty->value, 0, 0, v->rank[1],
+                          v->rank[2]));
+
+    tx = tx->next;
+    ty = ty->next;
+  }
+
+  return value_new_array(r);
+}
+
+value_t *_adverb_converge_monad(interpreter_t *state, verb_t *self,
+                                value_t *x) {
+  value_t *_v = self->bonds->value;
+  if (_v->tag != VERB)
+    return state->udf;
+
+  verb_t *v = _v->val.verb;
+
+  value_t *t;
+
+  for (;;) {
+    t = x;
+
+    x = each_rank(state, v, x, 0, v->rank[0]);
+
+    if (value_equals(x, t))
+      break;
+  }
+
+  return x;
+}
+
+verb_t *conjunction_bond(interpreter_t *state, value_t *x, value_t *y);
+
+value_t *_adverb_converge_dyad(interpreter_t *state, verb_t *self, value_t *x,
+                               value_t *y) {
+  value_t *_v = self->bonds->value;
+  if (_v->tag != VERB)
+    return state->udf;
+
+  verb_t *v = _v->val.verb;
+
+  if (y->tag != ARRAY)
+    return together(state, v, y, x, 0, 0, v->rank[1], v->rank[2]);
+
+  if (list_empty(y->val.array))
+    return x;
+
+  v = conjunction_bond(state, value_new_verb(v), x);
+
+  return each_rank(state, v, y, 0, 1);
+}
+
+value_t *_adverb_converges_monad(interpreter_t *state, verb_t *self,
+                                 value_t *x) {
+  value_t *_v = self->bonds->value;
+  if (_v->tag != VERB)
+    return state->udf;
+
+  list_t *r = list_new();
+
+  value_t *t;
+
+  list_push(r, x);
+
+  for (;;) {
+    t = x;
+
+    x = apply_monad(state, _v, x);
+
+    if (value_equals(x, t))
+      break;
+
+    list_push(r, x);
+  }
+
+  return value_new_array(r);
+}
+
+value_t *_adverb_converges_dyad(interpreter_t *state, verb_t *self, value_t *x,
+                                value_t *y) {
+  value_t *_v = self->bonds->value;
+  if (_v->tag != VERB)
+    return state->udf;
+
+  verb_t *v = _v->val.verb;
+
+  if (y->tag != ARRAY)
+    return together(state, v, y, x, 0, 0, v->rank[1], v->rank[2]);
+
+  if (list_empty(y->val.array))
+    return x;
+
+  v = conjunction_bond(state, x, value_new_verb(v));
+
+  return each_rank(state, v, y, 0, 1);
+}
+
+value_t *_adverb_eachprior_monad(interpreter_t *state, verb_t *self,
+                                 value_t *x) {
+  if (x->tag != ARRAY || list_empty(x->val.array) || !x->val.array->next)
+    return x;
+
+  value_t *_v = self->bonds->value;
+  if (_v->tag != VERB)
+    return state->udf;
+
+  verb_t *v = _v->val.verb;
+
+  list_t *r = list_new();
+  list_t *p = x->val.array;
+  list_t *t = x->val.array->next;
+
+  while (t) {
+    list_push(r, together(state, v, t->value, p->value, 0, 0, v->rank[1],
+                          v->rank[2]));
+
+    p = t;
+    t = t->next;
+  }
+
+  return value_new_array(r);
+}
+
+value_t *_adverb_eachprior_dyad(interpreter_t *state, verb_t *self, value_t *x,
+                                value_t *y) {
+  if (y->tag != ARRAY || list_empty(y->val.array))
+    return y;
+
+  value_t *_v = self->bonds->value;
+  if (_v->tag != VERB)
+    return state->udf;
+
+  verb_t *v = _v->val.verb;
+
+  list_t *r = list_new();
+  list_t *p = NULL;
+  list_t *t = y->val.array;
+
+  while (t) {
+    list_push(r, together(state, v, t->value, !p ? x : p->value, 0, 0,
+                          v->rank[1], v->rank[2]));
+
+    p = t;
+    t = t->next;
+  }
+
+  return value_new_array(r);
+}
+
+value_t *_adverb_reflex_monad(interpreter_t *state, verb_t *self, value_t *x) {
+  value_t *_v = self->bonds->value;
+  if (_v->tag != VERB)
+    return state->udf;
+
+  verb_t *v = _v->val.verb;
+
+  return together(state, v, x, x, 0, 0, v->rank[1], v->rank[2]);
+}
+
+value_t *_adverb_reflex_dyad(interpreter_t *state, verb_t *self, value_t *x,
+                             value_t *y) {
+  value_t *_v = self->bonds->value;
+  if (_v->tag != VERB)
+    return state->udf;
+
+  verb_t *v = _v->val.verb;
+
+  return together(state, v, y, x, 0, 0, v->rank[1], v->rank[2]);
+}
+
+value_t *_adverb_amend_monad(interpreter_t *state, verb_t *self, value_t *x) {
+  return state->udf;
+}
+
+value_t *_adverb_amend_dyad(interpreter_t *state, verb_t *self, value_t *x,
+                            value_t *y) {
+  if (x->tag != ARRAY)
+    x = verb_enlist(state, NULL, x);
+
+  value_t *v = self->bonds->value;
+  if (v->tag != ARRAY)
+    v = verb_enlist(state, NULL, v);
+
+  if (y->tag != ARRAY)
+    y = verb_enlist(state, NULL, y);
+
+  list_t *r = list_copy(y->val.array);
+
+  size_t i = 0;
+
+  size_t l = list_length(x->val.array);
+
+  list_t *t = v->val.array;
+  while (t) {
+    value_t *n = t->value;
+    if (n->tag != NUMBER)
+      break;
+
+    list_set(r, n->val.number, list_index(x->val.array, i < l ? i : l - 1));
+
+    t = t->next;
+    i++;
+  }
+
+  return value_new_array(r);
+}
+
+value_t *_adverb_filter_monad(interpreter_t *state, verb_t *self, value_t *x) {
+  value_t *_v = self->bonds->value;
+  if (_v->tag != VERB)
+    return state->udf;
+
+  if (x->tag != ARRAY)
+    x = verb_enlist(state, NULL, x);
+  else if (list_empty(x->val.array))
+    return x;
+
+  verb_t *v = _v->val.verb;
+
+  list_t *r = list_new();
+  list_t *t = x->val.array;
+  while (t) {
+    value_t *b = each_rank(state, v, t->value, 0, v->rank[0]);
+
+    if (value_is_truthy(b))
+      list_push(r, t->value);
+
+    t = t->next;
+  }
+
+  return value_new_array(r);
+}
+
+value_t *_adverb_filter_dyad(interpreter_t *state, verb_t *self, value_t *x,
+                            value_t *y) {
+  return state->udf;
+}
+
+value_t *_adverb_span_monad(interpreter_t *state, verb_t *self, value_t *x) {
+  value_t *v = self->bonds->value;
+  if (v->tag != VERB)
+    return state->udf;
+
+  if (x->tag != ARRAY)
+    x = verb_enlist(state, NULL, x);
+  else if (list_empty(x->val.array))
+    return x;
+
+  list_t *r = list_new();
+  list_t *t = x->val.array;
+
+  list_t *p = list_new();
+
+  while (t) {
+    value_t *b = apply_monad(state, v, t->value);
+
+    if (value_is_truthy(b)) {
+      list_push(r, value_new_array(p));
+
+      p = list_new();
+    } else list_push(p, t->value);
+
+    t = t->next;
+  }
+
+  list_push(r, value_new_array(p));
+
+  return value_new_array(r);
+}
+
+value_t *_adverb_span_dyad(interpreter_t *state, verb_t *self, value_t *x,
+                           value_t *y) {
+  value_t *_v = self->bonds->value;
+  if (_v->tag != VERB)
+    return state->udf;
+
+  verb_t *v = _v->val.verb;
+  value_t *r = verb_windows(state, NULL, x, y);
+
+  return each_rank(state, v, r, 0, 1); 
+}
+
+value_t *_adverb_inverse_monad(interpreter_t *state, verb_t *self, value_t *x) {
+  value_t *_v = self->bonds->value;
+  if (_v->tag != VERB)
+    return state->udf;
+
+  verb_t *v = _v->val.verb;
+  verb_t *iv = table_get(Inverses, v->name);
+  if (!iv)
+    return state->udf;
+
+  return each_rank(state, iv, x, 0, iv->rank[0]);
+}
+
+value_t *_adverb_inverse_dyad(interpreter_t *state, verb_t *self, value_t *x,
+                              value_t *y) {
+  value_t *_v = self->bonds->value;
+  if (_v->tag != VERB)
+    return state->udf;
+
+  verb_t *v = _v->val.verb;
+  verb_t *iv = table_get(Inverses, v->name);
+  if (!iv)
+    return state->udf;
+
+  value_t *a = each_rank(state, iv, x, 0, iv->rank[0]);
+  value_t *b = each_rank(state, iv, y, 0, iv->rank[0]);
+
+  return apply_dyad(state, _v, a, b);
+}
+
+#define ADVERB(__name, __symb)                                                 \
+  verb_t *adverb_##__name(interpreter_t *state, value_t *v) {                  \
+    verb_t *nv = verb_new();                                                   \
+    nv->bonds = list_new();                                                    \
+    list_push(nv->bonds, v);                                                   \
+    char *r = value_show(v);                                                   \
+    size_t l = strlen(r) + strlen(__symb) + 1;                                 \
+    nv->name = malloc_checked(l);                                              \
+    snprintf(nv->name, l, "%s" __symb, r);                                     \
+    GC_FREE(r);                                                                \
+    nv->rank[0] = 0;                                                           \
+    nv->monad = _adverb_##__name##_monad;                                      \
+    nv->dyad = _adverb_##__name##_dyad;                                        \
+    return nv;                                                                 \
+  }
+
+ADVERB(fold, "/");
+ADVERB(converge, "/.");
+ADVERB(scan, "\\");
+ADVERB(converges, "\\.");
+ADVERB(each, "\"");
+ADVERB(eachprior, "\".");
+ADVERB(reflex, ";.");
+ADVERB(amend, "`");
+ADVERB(filter, "&.");
+ADVERB(span, "/:");
+ADVERB(inverse, "-:");
+
+adverb_t ADVERBS[] = {
+    {"/", adverb_fold, NULL},    {"/.", adverb_converge, NULL},
+    {"\\", adverb_scan, NULL},   {"\\.", adverb_converges, NULL},
+    {"\"", adverb_each, NULL},   {"\".", adverb_eachprior, NULL},
+    {";.", adverb_reflex, NULL}, {"`", adverb_amend, NULL},
+    {"&.", adverb_filter, NULL}, {"/:", adverb_span, NULL},
+    {"-:", adverb_inverse, NULL}};
+
+value_t *_conjunction_bond_monad(interpreter_t *state, verb_t *self,
+                                 value_t *x) {
+  value_t *v1 = self->bonds->value;
+  value_t *v2 = self->bonds->next->value;
+
+  if (v1->tag == VERB && v2->tag == VERB)
+    return apply_monad(state, v1, apply_monad(state, v2, x));
+  else if (v1->tag == VERB)
+    return apply_dyad(state, v1, x, v2);
+  else if (v2->tag == VERB)
+    return apply_dyad(state, v2, v1, x);
+  else
+    return state->nil;
+}
+
+value_t *_conjunction_bond_dyad(interpreter_t *state, verb_t *self, value_t *x,
+                                value_t *y) {
+  value_t *v1 = self->bonds->value;
+  value_t *v2 = self->bonds->next->value;
+
+  if (v1->tag == VERB && v2->tag == VERB)
+    return apply_monad(state, v1, apply_dyad(state, v2, x, y));
+  else if (v1->tag == VERB)
+    return apply_dyad(state, v1, apply_dyad(state, v1, x, y), v2);
+  else if (v2->tag == VERB)
+    return apply_dyad(state, v2, v1, apply_dyad(state, v2, x, y));
+  else
+    return state->nil;
+}
+
+value_t *_conjunction_pick_monad(interpreter_t *state, verb_t *self,
+                                 value_t *x) {
+  value_t *v1 = self->bonds->value;
+  value_t *v2 = self->bonds->next->value;
+
+  if (v1->tag != VERB || v2->tag != ARRAY)
+    return state->nil;
+
+  value_t *n = apply_monad(state, v1, x);
+  value_t *f = verb_at(state, NULL, v2, n);
+
+  return apply_monad(state, f, x);
+}
+
+value_t *_conjunction_pick_dyad(interpreter_t *state, verb_t *self, value_t *x,
+                                value_t *y) {
+  value_t *v1 = self->bonds->value;
+  value_t *v2 = self->bonds->next->value;
+
+  if (v1->tag != VERB || v2->tag != ARRAY)
+    return state->nil;
+
+  value_t *n = apply_dyad(state, v1, x, y);
+  value_t *f = verb_at(state, NULL, v2, n);
+
+  return apply_dyad(state, f, x, y);
+}
+
+value_t *_conjunction_while_monad(interpreter_t *state, verb_t *self,
+                                  value_t *x) {
+  value_t *v1 = self->bonds->value;
+  value_t *v2 = self->bonds->next->value;
+
+  if (v1->tag == VERB) {
+    for (;;) {
+      if (!value_is_truthy(apply_monad(state, v1, x)))
+        break;
+
+      x = apply_monad(state, v2, x);
+    }
+  } else if (v1->tag == NUMBER) {
+    size_t k = (size_t)fabs(v1->val.number);
+
+    for (size_t i = 0; i < k; i++)
+      x = apply_monad(state, v2, x);
+  }
+
+  return x;
+}
+
+value_t *_conjunction_while_dyad(interpreter_t *state, verb_t *self, value_t *x,
+                                 value_t *y) {
+  value_t *v1 = self->bonds->value;
+  value_t *v2 = self->bonds->next->value;
+
+  if (v1->tag == VERB) {
+    for (;;) {
+      if (!value_is_truthy(apply_dyad(state, v1, x, y)))
+        break;
+
+      x = apply_dyad(state, v2, x, y);
+    }
+  } else if (v1->tag == NUMBER) {
+    size_t k = (size_t)fabs(v1->val.number);
+
+    for (size_t i = 0; i < k; i++)
+      x = apply_dyad(state, v2, x, y);
+  }
+
+  return x;
+}
+
+value_t *_conjunction_rank_monad(interpreter_t *state, verb_t *self,
+                                 value_t *x) {
+  value_t *v1 = self->bonds->value;
+  value_t *v2 = self->bonds->next->value;
+
+  if (v1->tag != VERB || v2->tag != NUMBER)
+    return state->udf;
+
+  unsigned int rank =
+      v2->val.number == INFINITY ? UINT_MAX : fabs(v2->val.number);
+
+  return each_rank(state, v1->val.verb, x, 0, rank);
+}
+
+value_t *_conjunction_rank_dyad(interpreter_t *state, verb_t *self, value_t *x,
+                                value_t *y) {
+  value_t *v1 = self->bonds->value;
+  value_t *v2 = self->bonds->next->value;
+
+  if (v1->tag != VERB || v2->tag != NUMBER)
+    return state->udf;
+
+  unsigned int rank =
+      v2->val.number == INFINITY ? UINT_MAX : fabs(v2->val.number);
+
+  return together(state, v1->val.verb, x, y, 0, 0, rank, rank);
+}
+
+value_t *_conjunction_monaddyad_monad(interpreter_t *state, verb_t *self,
+                                      value_t *x) {
+  value_t *v = self->bonds->value;
+
+  if (v->tag != VERB)
+    return state->udf;
+
+  return each_rank(state, v->val.verb, x, 0, v->val.verb->rank[0]);
+}
+
+value_t *_conjunction_monaddyad_dyad(interpreter_t *state, verb_t *self,
+                                     value_t *x, value_t *y) {
+  value_t *v = self->bonds->next->value;
+
+  if (v->tag != VERB)
+    return state->udf;
+
+  return together(state, v->val.verb, x, y, 0, 0, v->val.verb->rank[1],
+                  v->val.verb->rank[2]);
+}
+
+value_t *_conjunction_if_monad(interpreter_t *state, verb_t *self,
+                               value_t *x) {
+  value_t *v1 = self->bonds->value;
+  value_t *v2 = self->bonds->next->value;
+
+  if (v1->tag != VERB || v2->tag != VERB)
+    return state->udf;
+
+  value_t *b = apply_monad(state, v2, x);
+
+  if (value_is_truthy(b))
+    return x;
+
+  return apply_monad(state, v1, x);
+}
+
+value_t *_conjunction_if_dyad(interpreter_t *state, verb_t *self,
+                              value_t *x, value_t *y) {
+  value_t *v1 = self->bonds->value;
+  value_t *v2 = self->bonds->next->value;
+
+  if (v1->tag != VERB || v2->tag != VERB)
+    return state->udf;
+
+  value_t *b = apply_dyad(state, v2, x, y);
+
+  if (value_is_truthy(b))
+    return y;
+
+  return apply_dyad(state, v1, x, y);
+}
+
+value_t *_conjunction_under_monad(interpreter_t *state, verb_t *self,
+                               value_t *x) {
+  value_t *v1 = self->bonds->value;
+  value_t *v2 = self->bonds->next->value;
+
+  if (v1->tag != VERB || v2->tag != VERB)
+    return state->udf;
+
+  verb_t *iv = table_get(Inverses, v2->val.verb->name);
+  if (!iv)
+    return state->udf;
+
+  value_t *v = apply_monad(state, v2, x);
+  v = apply_monad(state, v1, v);
+
+  return each_rank(state, iv, v, 0, iv->rank[0]);
+}
+
+value_t *_conjunction_under_dyad(interpreter_t *state, verb_t *self,
+                                 value_t *x, value_t *y) {
+  value_t *v1 = self->bonds->value;
+  value_t *v2 = self->bonds->next->value;
+
+  if (v1->tag != VERB || v2->tag != VERB)
+    return state->udf;
+
+  verb_t *iv = table_get(Inverses, v2->val.verb->name);
+  if (!iv)
+    return state->udf;
+
+  value_t *a = apply_monad(state, v2, x);
+  value_t *b = apply_monad(state, v2, y);
+
+  value_t *v = apply_dyad(state, v1, a, b);
+
+  return each_rank(state, iv, v, 0, iv->rank[0]);
+}
+
+#define CONJUNCTION(__name, __symb)                                            \
+  verb_t *conjunction_##__name(interpreter_t *state, value_t *x, value_t *y) { \
+    verb_t *nv = verb_new();                                                   \
+    nv->bonds = list_new();                                                    \
+    list_push(nv->bonds, x);                                                   \
+    list_push(nv->bonds, y);                                                   \
+    char *rx = value_show(x);                                                  \
+    char *ry = value_show(y);                                                  \
+    size_t l = strlen(rx) + strlen(ry) + strlen(__symb) + 1;                   \
+    nv->name = malloc_checked(l);                                              \
+    snprintf(nv->name, l, "%s" __symb "%s", rx, ry);                           \
+    GC_FREE(rx);                                                               \
+    GC_FREE(ry);                                                               \
+    nv->rank[0] = 0;                                                           \
+    nv->rank[1] = 0;                                                           \
+    nv->rank[1] = 0;                                                           \
+    nv->monad = _conjunction_##__name##_monad;                                 \
+    nv->dyad = _conjunction_##__name##_dyad;                                   \
+    return nv;                                                                 \
+  }
+
+CONJUNCTION(bond, ";");
+CONJUNCTION(pick, "?.");
+CONJUNCTION(while, "?:");
+CONJUNCTION(rank, "\":");
+CONJUNCTION(monaddyad, ";:");
+CONJUNCTION(if, "&:");
+CONJUNCTION(under, "^:");
+
+adverb_t CONJUNCTIONS[] = {{";", NULL, conjunction_bond},
+                           {"?.", NULL, conjunction_pick},
+                           {"?:", NULL, conjunction_while},
+                           {"\":", NULL, conjunction_rank},
+                           {";:", NULL, conjunction_monaddyad},
+                           {"&:", NULL, conjunction_if},
+                           {"^:", NULL, conjunction_under}};
+
+#define countof(x) (sizeof(x) / sizeof((x)[0]))
+
+#define FINDER(kind, rname, table)                                             \
+  kind *find_##rname (char *s) {                                            \
+    for (size_t i = 0; i < countof(table); i++) {                              \
+      if (strcmp(table[i].name, s) == 0)                                       \
+        return &table[i];                                                      \
+    }                                                                          \
+    return NULL;                                                               \
+  }
+
+FINDER(verb_t, verb, VERBS);
+FINDER(adverb_t, adverb, ADVERBS);
+FINDER(adverb_t, conjunction, CONJUNCTIONS);
+
+node_t *node_new(enum node_tag_t tag) {
+  node_t *node = malloc_checked(sizeof(node_t));
+  node->tag = tag;
+
+  return node;
+}
+
+node_t *node_new_strand(list_t *l) {
+  node_t *node = malloc_checked(sizeof(node_t));
+  node->tag = N_STRAND;
+  node->l = l;
+
+  return node;
+}
+
+node_t *node_new_literal(value_t *v) {
+  node_t *node = malloc_checked(sizeof(node_t));
+  node->tag = N_LITERAL;
+  node->v = v;
+
+  return node;
+}
+
+node_t *node_new1(enum node_tag_t tag, node_t *a) {
+  node_t *node = malloc_checked(sizeof(node_t));
+  node->tag = tag;
+  node->a = a;
+
+  return node;
+}
+
+node_t *node_new2(enum node_tag_t tag, node_t *a, node_t *b) {
+  node_t *node = malloc_checked(sizeof(node_t));
+  node->tag = tag;
+  node->a = a;
+  node->b = b;
+
+  return node;
+}
+
+node_t *node_new3(enum node_tag_t tag, node_t *a, node_t *b, node_t *c) {
+  node_t *node = malloc_checked(sizeof(node_t));
+  node->tag = tag;
+  node->a = a;
+  node->b = b;
+  node->c = c;
+
+  return node;
+}
+
+typedef struct {
+  lexer_t *lexer;
+
+  interpreter_t *state;
+
+  size_t pos;
+  size_t end;
+} parser_t;
+
+parser_t *parser_new(interpreter_t *state) {
+  parser_t *parser = malloc_checked(sizeof(parser_t));
+
+  parser->state = state;
+
+  return parser;
+}
+
+void parser_error(parser_t *parser, char *s) { fatal(s); }
+
+bool parser_done(parser_t *parser) { return parser->pos >= parser->end; }
+
+token_t *parser_lookahead(parser_t *parser, size_t offset) {
+  size_t pos = parser->pos + offset;
+
+  if (pos >= parser->end)
+    return NULL;
+
+  return list_index(parser->lexer->tokens, pos);
+}
+
+bool parser_stop(parser_t *parser) {
+  token_t *tok = parser_lookahead(parser, 0);
+  if (!tok)
+    return true;
+
+  return tok->tag == T_RPAR;
+}
+
+void parser_eat(parser_t *parser) {
+  if (!parser_done(parser))
+    parser->pos++;
+}
+
+node_t *parser_parse_expr(parser_t *parser);
+
+node_t *parser_parse_verb(parser_t *parser) {
+  token_t *tok = parser_lookahead(parser, 0);
+
+  if (!tok || tok->tag != T_PUNCT)
+    return NULL;
+
+  verb_t *verb = find_verb(tok->text);
+  if (!verb)
+    return NULL;
+
+  return node_new_literal(value_new_verb(verb));
+}
+
+value_t *_adverb_wrapper_monad(interpreter_t *state, verb_t *self, value_t *x) {
+  adverb_t *av = self->bonds->value;
+
+  if (x->tag != VERB)
+    return state->nil;
+
+  return value_new_verb(av->adverb(state, x));
+}
+
+value_t *_adverb_wrapper_dyad(interpreter_t *state, verb_t *self, value_t *x,
+                              value_t *y) {
+  adverb_t *av = self->bonds->value;
+
+  if (x->tag != VERB)
+    return state->nil;
+
+  verb_t *v = av->adverb(state, x);
+
+  return each_rank(state, v, y, 0, v->rank[0]);
+}
+
+node_t *parser_parse_adverb_atom(parser_t *parser) {
+  token_t *tok = parser_lookahead(parser, 0);
+
+  if (!tok || tok->tag != T_PUNCT)
+    return NULL;
+
+  adverb_t *adverb = find_adverb(tok->text);
+  if (!adverb)
+    return NULL;
+
+  verb_t *nv = verb_new();
+  nv->name = strdup_checked(tok->text);
+  nv->bonds = list_new();
+  list_push(nv->bonds, adverb);
+  nv->rank[0] = 0;
+  nv->rank[1] = 0;
+  nv->rank[2] = 0;
+  nv->monad = _adverb_wrapper_monad;
+  nv->dyad = _adverb_wrapper_dyad;
+
+  return node_new_literal(value_new_verb(nv));
+}
+
+value_t *_conjunction_wrapper_dyad(interpreter_t *state, verb_t *self,
+                                   value_t *x, value_t *y) {
+  adverb_t *av = self->bonds->value;
+
+  return value_new_verb(av->conjunction(state, x, y));
+}
+
+node_t *parser_parse_conjunction_atom(parser_t *parser) {
+  token_t *tok = parser_lookahead(parser, 0);
+
+  if (!tok || tok->tag != T_PUNCT)
+    return NULL;
+
+  adverb_t *adverb = find_conjunction(tok->text);
+  if (!adverb)
+    return NULL;
+
+  verb_t *nv = verb_new();
+  nv->name = strdup_checked(tok->text);
+  nv->bonds = list_new();
+  list_push(nv->bonds, adverb);
+  nv->rank[0] = 0;
+  nv->rank[1] = 0;
+  nv->rank[2] = 0;
+  nv->monad = NULL;
+  nv->dyad = _conjunction_wrapper_dyad;
+
+  return node_new_literal(value_new_verb(nv));
+}
+
+node_t *parser_parse_atom(parser_t *parser) {
+  token_t *tok = parser_lookahead(parser, 0);
+
+  node_t *node = NULL;
+
+  switch (tok->tag) {
+  case T_RPAR:
+    parser_error(parser, "unmatched");
+
+  case T_LPAR:
+    parser_eat(parser);
+
+    tok = parser_lookahead(parser, 0);
+    if (tok && tok->tag == T_RPAR) {
+      node = node_new_literal(parser->state->unit);
+
+      break;
+    }
+
+    node = parser_parse_expr(parser);
+
+    tok = parser_lookahead(parser, 0);
+    if (!tok || tok->tag != T_RPAR)
+      parser_error(parser, "unmatched");
+    break;
+
+  case T_PUNCT:
+    node = parser_parse_verb(parser);
+
+    if (!node)
+      node = parser_parse_adverb_atom(parser);
+
+    if (!node)
+      node = parser_parse_conjunction_atom(parser);
+
+    if (!node)
+      parser_error(parser, "parse");
+    break;
+
+  case T_NUMBER:
+    node = node_new_literal(value_new_number(strtod(tok->text, NULL)));
+    break;
+
+  case T_NAME:
+    node = node_new_literal(value_new_symbol(strdup_checked(tok->text)));
+    break;
+
+  case T_QUOTE:
+    if (!*tok->text)
+      node = node_new_literal(parser->state->unit);
+    else if (!*(tok->text + 1))
+      node = node_new_literal(value_new_char(tok->text[0]));
+    else {
+      list_t *list = list_new();
+
+      for (size_t i = 0; i < strlen(tok->text); i++)
+        list_push(list, value_new_char(tok->text[i]));
+
+      node = node_new_literal(value_new_array(list));
+    }
+    break;
+  }
+
+  if (!node)
+    parser_error(parser, "parse");
+
+  parser_eat(parser);
+
+  return node;
+}
+
+node_t *parser_parse_sequence(parser_t *parser, node_t *a,
+                              enum token_tag_t tag) {
+  token_t *tok;
+
+  if ((tok = parser_lookahead(parser, 0)) && tok->tag == tag) {
+    list_t *as = list_new();
+
+    list_push(as, a->v);
+
+    do {
+      a = parser_parse_atom(parser);
+
+      list_push(as, a->v);
+    } while ((tok = parser_lookahead(parser, 0)) && tok->tag == tag);
+
+    return node_new_literal(value_new_array(as));
+  }
+
+  return NULL;
+}
+
+node_t *_parser_parse_noun(parser_t *parser) {
+  node_t *n;
+
+  node_t *a = parser_parse_atom(parser);
+
+  if (a->tag == N_LITERAL && a->v->tag == NUMBER &&
+      (n = parser_parse_sequence(parser, a, T_NUMBER)))
+    return n;
+  else if (a->tag == N_LITERAL && a->v->tag == SYMBOL &&
+           (n = parser_parse_sequence(parser, a, T_NAME)))
+    return n;
+  else if (a->tag == N_LITERAL && a->v->tag == ARRAY &&
+           is_char_array(a->v->val.array) &&
+           (n = parser_parse_sequence(parser, a, T_QUOTE)))
+    return n;
+
+  return a;
+}
+
+node_t *parser_parse_noun(parser_t *parser, bool flat) {
+  node_t *a = flat ? parser_parse_atom(parser) : _parser_parse_noun(parser);
+
+  token_t *tok;
+  if ((tok = parser_lookahead(parser, 0)) && tok->tag == T_PUNCT &&
+      strcmp(tok->text, ",:") == 0) {
+    parser_eat(parser);
+
+    list_t *l = list_new();
+
+    list_push(l, a);
+
+    for (;;) {
+      a = flat ? parser_parse_atom(parser) : _parser_parse_noun(parser);
+
+      list_push(l, a);
+
+      if (!((tok = parser_lookahead(parser, 0)) && tok->tag == T_PUNCT &&
+            strcmp(tok->text, ",:") == 0))
+        break;
+
+      parser_eat(parser);
+    }
+
+    return node_new_strand(l);
+  }
+
+  return a;
+}
+
+bool parser_node_is_verbal(parser_t *parser, node_t *n) {
+  value_t *v;
+
+  if (n->tag == N_FUN)
+    return true;
+  else if (n->tag == N_ADV || n->tag == N_CONJ || n->tag == N_PARTIAL_CONJ)
+    return true;
+  else if (n->tag == N_FORK || n->tag == N_HOOK || n->tag == N_BOND ||
+           n->tag == N_OVER)
+    return true;
+  else if (n->tag == N_LITERAL && n->v->tag == VERB)
+    return true;
+  else if (n->tag == N_LITERAL && n->v->tag == SYMBOL &&
+           (v = table_get(parser->state->env, n->v->val.symbol)) &&
+           v->tag == VERB)
+    return true;
+
+  return false;
+}
+
+node_t *parser_parse_adverb(parser_t *parser, node_t *v, bool *flag) {
+  token_t *tok;
+  adverb_t *adv;
+  node_t *t;
+
+  for (;;) {
+    tok = parser_lookahead(parser, 0);
+    if (!tok || tok->tag != T_PUNCT)
+      break;
+
+    if ((adv = find_adverb(tok->text))) {
+      if (flag)
+        *flag = true;
+
+      parser_eat(parser);
+
+      t = node_new(N_ADV);
+      t->av = adv;
+      t->a = v;
+
+      v = t;
+    } else
+      break;
+  }
+
+  return v;
+}
+
+node_t *parser_parse_conjunction(parser_t *parser, node_t *v, bool *flag) {
+  token_t *tok;
+  adverb_t *adv;
+  node_t *t;
+
+  for (;;) {
+    tok = parser_lookahead(parser, 0);
+    if (!tok || tok->tag != T_PUNCT)
+      break;
+
+    if ((adv = find_conjunction(tok->text))) {
+      if (flag)
+        *flag = true;
+
+      parser_eat(parser);
+
+      if (parser_stop(parser)) {
+        t = node_new(N_PARTIAL_CONJ);
+        t->av = adv;
+        t->a = v;
+      } else {
+        t = node_new(N_CONJ);
+        t->av = adv;
+        t->a = v;
+        t->b = parser_parse_noun(parser, true);
+      }
+
+      v = t;
+    } else
+      break;
+  }
+
+  return v;
+}
+
+bool is_apply(node_t *n) {
+  return n->tag == N_LITERAL && n->v->tag == VERB &&
+         (strcmp(n->v->val.verb->name, "`.") == 0 ||
+          strcmp(n->v->val.verb->name, "`:") == 0);
+}
+
+bool is_obverse(node_t *n) {
+  return n->tag == N_LITERAL && n->v->tag == VERB && strcmp(n->v->val.verb->name, "::") == 0;
+}
+
+node_t *parser_parse_expr(parser_t *parser) {
+  token_t *tmp;
+
+  list_t *ns = list_new();
+  while (!parser_stop(parser)) {
+    if (list_empty(ns) && (tmp = parser_lookahead(parser, 0)) &&
+        tmp->tag == T_PUNCT && strcmp(tmp->text, ":") == 0 &&
+        (parser_lookahead(parser, 1))) {
+      parser_eat(parser);
+
+      return node_new1(N_FUN, parser_parse_expr(parser));
+    }
+
+    node_t *n = parser_parse_noun(parser, false);
+
+    if (list_empty(ns) && n->tag == N_LITERAL && n->v->tag == SYMBOL &&
+        (tmp = parser_lookahead(parser, 0)) && tmp->tag == T_PUNCT &&
+        strcmp(tmp->text, ":") == 0) {
+      parser_eat(parser);
+
+      return node_new2(N_BIND, n, parser_parse_expr(parser));
+    }
+
+    for (;;) {
+      bool flag = false;
+
+      n = parser_parse_adverb(parser, n, &flag);
+      n = parser_parse_conjunction(parser, n, &flag);
+
+      if (!flag)
+        break;
+    }
+
+    list_push(ns, n);
+  }
+
+  size_t len;
+  node_t *l, *m, *r;
+
+  for (;;) {
+    len = list_length(ns);
+
+    if (len < 2)
+      break;
+
+    if (len >= 3 && is_apply(list_index(ns, -2)) || is_obverse(list_index(ns, -2))) {
+      r = list_pop(ns);
+      m = list_pop(ns);
+      l = list_pop(ns);
+
+      list_push(ns, node_new3(N_DYAD, m, l, r));
+    } else if (len >= 3 && !parser_node_is_verbal(parser, list_index(ns, -1)) &&
+               parser_node_is_verbal(parser, list_index(ns, -2)) &&
+               !parser_node_is_verbal(parser, list_index(ns, -3))) {
+      r = list_pop(ns);
+      m = list_pop(ns);
+      l = list_pop(ns);
+
+      list_push(ns, node_new3(N_DYAD, m, l, r));
+    } else if (len >= 3 && parser_node_is_verbal(parser, list_index(ns, -1)) &&
+               parser_node_is_verbal(parser, list_index(ns, -2)) &&
+               parser_node_is_verbal(parser, list_index(ns, -3))) {
+      r = list_pop(ns);
+      m = list_pop(ns);
+      l = list_pop(ns);
+
+      list_push(ns, node_new3(N_FORK, l, m, r));
+    } else if (len >= 3 && parser_node_is_verbal(parser, list_index(ns, -1)) &&
+               parser_node_is_verbal(parser, list_index(ns, -2)) &&
+               !parser_node_is_verbal(parser, list_index(ns, -3))) {
+      r = list_pop(ns);
+      m = list_pop(ns);
+      l = list_pop(ns);
+
+      list_push(ns, node_new3(N_OVER, l, m, r));
+    } else if (len >= 2 && is_apply(list_index(ns, -1))) {
+      r = list_pop(ns);
+      l = list_pop(ns);
+
+      list_push(ns, node_new2(N_BOND, r, l));
+    } else if (len >= 2 && !parser_node_is_verbal(parser, list_index(ns, -1)) &&
+               parser_node_is_verbal(parser, list_index(ns, -2))) {
+      r = list_pop(ns);
+      l = list_pop(ns);
+
+      list_push(ns, node_new2(N_MONAD, l, r));
+    } else if (len >= 2 && parser_node_is_verbal(parser, list_index(ns, -1)) &&
+               parser_node_is_verbal(parser, list_index(ns, -2))) {
+      r = list_pop(ns);
+      l = list_pop(ns);
+
+      list_push(ns, node_new2(N_HOOK, l, r));
+    } else if (len >= 2 && parser_node_is_verbal(parser, list_index(ns, -1)) &&
+               !parser_node_is_verbal(parser, list_index(ns, -2))) {
+      r = list_pop(ns);
+      l = list_pop(ns);
+
+      list_push(ns, node_new2(N_BOND, r, l));
+    } else if (len >= 3) {
+      r = list_pop(ns);
+      m = list_pop(ns);
+      l = list_pop(ns);
+
+      list_push(ns, node_new3(N_INDEX2, m, l, r));
+    } else if (len >= 2) {
+      r = list_pop(ns);
+      l = list_pop(ns);
+
+      list_push(ns, node_new2(N_INDEX1, l, r));
+    }
+  }
+
+  return ns->value;
+}
+
+node_t *parser_parse(parser_t *parser, lexer_t *lexer) {
+  parser->lexer = lexer;
+
+  parser->pos = 0;
+  parser->end = list_length(parser->lexer->tokens);
+
+  node_t *node = parser_parse_expr(parser);
+
+  if (!parser_done(parser)) {
+    token_t *tok = parser_lookahead(parser, 0);
+    if (tok && tok->tag == T_RPAR)
+      parser_error(parser, "unmatched");
+
+    parser_error(parser, "parse");
+  }
+
+  return node;
+}
+
+value_t *interpreter_run(interpreter_t *state, char *program) {
+  lexer_t *lexer = lexer_new();
+  lexer_lex(lexer, program);
+
+  parser_t *parser = parser_new(state);
+  node_t *node = parser_parse(parser, lexer);
+
+  list_t *t = lexer->tokens;
+  if (t->value)
+    while (t) {
+      list_t *tmp = t->next;
+
+      token_t *tok = t->value;
+
+      if (tok->text)
+        GC_FREE(tok->text);
+
+      GC_FREE(tok);
+      GC_FREE(t);
+
+      t = tmp;
+    }
+
+  value_t *r = interpreter_walk(state, node);
+
+  GC_FREE(parser);
+
+  return r;
+}
+
+#include "help.h"
+
+const char *VSTR = VER " " __DATE__;
+
+int main(int argc, char **argv) {
+  GC_INIT();
   GC_enable_incremental();
-  guards=An();
-  Iin=isatty(0);
-  HASH_SEED=time(N);
+
+  guards = list_new();
+
+  is_interactive = isatty(0);
+
+  HASH_SEED = time(NULL);
   srand(HASH_SEED);
-  VCACHE=Tnew();
-  SCACHE=Tnew();
-  for(Z i=0;i<AE(VERBS);i++){Vt*v=VnC(VERB);
-    v->val.verb=&VERBS[i];
-    Tset(VCACHE,VERBS[i].name,v);}
-  _UNIT=Vnew(ARRAY);
-  _UNIT->val.array=An();
-  St*st=Sn();
-  for(I i=1;i<=8;i++){NNUMS[i-1]=VnC(NUM);
-    NNUMS[i-1]->val.number=-i;}
-  for(I i=0;i<256;i++){NUMS[i]=VnC(NUM);
-    NUMS[i]->val.number=i;}
-  Ar*cs=Ank(256);
-  for(I i=0;i<256;i++){CHARS[i]=VnC(CHAR);
-    CHARS[i]->val._char=i;
-    cs->data[i]=CHARS[i];}
-  _NAN=VnC(NUM);
-  _NAN->val.number=NAN;
-  INF=VnC(NUM);
-  INF->val.number=INFINITY;
-  NINF=VnC(NUM);
-  NINF->val.number=-INFINITY;
-  Ar*vs=An();
-  for(Z i=0;i<strlen(VSTR);i++)Ap(vs,CHARS[(int)VSTR[i]]);
-  Tset(st->env,"A",Vna(cs));
-  Tset(st->env,"JKV",Vna(vs));
-  Tset(st->env,"E",Vnn(exp(1)));
-  Tset(st->env,"pi",Vnn(M_PI));
-  Tset(st->env,"tau",Vnn(M_PI*2));
-  Tset(st->env,"nan",_NAN);
-  Tset(st->env,"inf",INF);
-  Tset(st->env,"nil",st->nil);
-  Tset(st->env,"udf",st->udf);
-  Inverses=Tnew();
-  Tset(Inverses,"+",Gv("+"));
-  Tset(Inverses,"-",Gv("-"));
-  Tset(Inverses,"|",Gv("|"));
-  Tset(Inverses,"~",Gv("~"));
-  Tset(Inverses,"%",Gv("%"));
-  Tset(Inverses,"]",Gv("]"));
-  Tset(Inverses,"*:",Gv("%:"));
-  Tset(Inverses,"%:",Gv("*:"));
-  Tset(Inverses,">",Gv("<"));
-  Tset(Inverses,"<",Gv(">"));
-  Tset(Inverses,"_.",Gv("_:"));
-  Tset(Inverses,"_:",Gv("_."));
-  Tset(Inverses,"^.",Gv("^"));
-  Tset(Inverses,"^",Gv("^."));
-  Tset(Inverses,"+;.",Gv("%:"));
-  Tset(Inverses,"*/",Gv("["));
-  Tset(Inverses,"[",CV("*/"));
-  Tset(Inverses,"!",CV(">|/"));
-  Tset(Inverses,"!.",CV("|/"));
-  Tset(Inverses,"]@>:",CV("]@<:"));
-  Tset(Inverses,"]@<:",CV("]@>:"));
-  Ar*args=An();
-  for(I i=1;i<argc;i++){Ar*arg=An();
-    S s=argv[i];
-    WH(*s)Ap(arg,CHARS[(int)(*s++)]);
-    Ap(args,Vna(arg));}
-  Tset(st->env,"args",Vna(args));
-  if(Iin)printf("jk\t\\\\ to exit  \\ for help\n");
-  S s=N;
-  if(Iin)setjmp(Icp);
-  if(s){FR(s);
-    s=N;}
-  jkexec(st,stdin,Iin,&s);}
+
+  VCACHE = table_new();
+  SCACHE = table_new();
+
+  for (size_t i = 0; i < countof(VERBS); i++) {
+    value_t *v = value_new_const(VERB);
+    v->val.verb = &VERBS[i];
+
+    table_set(VCACHE, VERBS[i].name, v);
+  }
+
+  _UNIT = value_new(ARRAY);
+  _UNIT->val.array = list_new();
+
+  interpreter_t *state = interpreter_new();
+
+  for (int i = 1; i <= 8; i++) {
+    NNUMS[i - 1] = value_new_const(NUMBER);
+    NNUMS[i - 1]->val.number = -i;
+  }
+
+  for (int i = 0; i < 256; i++) {
+    NUMS[i] = value_new_const(NUMBER);
+    NUMS[i]->val.number = i;
+  }
+
+  for (int i = 0; i < 256; i++) {
+    CHARS[i] = value_new_const(CHAR);
+    CHARS[i]->val._char = i;
+  }
+
+  _NAN = value_new_const(NUMBER);
+  _NAN->val.number = NAN;
+
+  INF = value_new_const(NUMBER);
+  INF->val.number = INFINITY;
+
+  NINF = value_new_const(NUMBER);
+  NINF->val.number = -INFINITY;
+
+  list_t *vs = list_new();
+  for (size_t i = 0; i < strlen(VSTR); i++)
+    list_push(vs, CHARS[VSTR[i]]);
+
+  table_set(state->env, "JKV", value_new_array(vs));
+  table_set(state->env, "E", value_new_number(exp(1)));
+  table_set(state->env, "pi", value_new_number(M_PI));
+  table_set(state->env, "tau", value_new_number(M_PI*2));
+  table_set(state->env, "nan", _NAN);
+  table_set(state->env, "inf", INF);
+  table_set(state->env, "nil", state->nil);
+  table_set(state->env, "udf", state->udf);
+
+  Inverses = table_new();
+
+  table_set(Inverses, "+", find_verb("+"));
+  table_set(Inverses, "-", find_verb("-"));
+  table_set(Inverses, "|", find_verb("|"));
+  table_set(Inverses, "~", find_verb("~"));
+  table_set(Inverses, "%", find_verb("%"));
+  table_set(Inverses, "]", find_verb("]"));
+
+  table_set(Inverses, "*:", find_verb("%:"));
+  table_set(Inverses, "%:", find_verb("*:"));
+
+  table_set(Inverses, ">", find_verb("<"));
+  table_set(Inverses, "<", find_verb(">"));
+
+  table_set(Inverses, "_.", find_verb("_:"));
+  table_set(Inverses, "_:", find_verb("_."));
+
+  table_set(Inverses, "^.", find_verb("^"));
+  table_set(Inverses, "^", find_verb("^."));
+
+  table_set(Inverses, "+;.", find_verb("%:"));
+
+  table_set(Inverses, "*/", find_verb("["));
+  table_set(Inverses, "[", interpreter_run(state, "*/")->val.verb);
+
+  table_set(Inverses, "!", interpreter_run(state, ">|/")->val.verb);
+  table_set(Inverses, "!.", interpreter_run(state, "|/")->val.verb);
+
+  table_set(Inverses, "]@>:", interpreter_run(state, "]@<:")->val.verb);
+  table_set(Inverses, "]@<:", interpreter_run(state, "]@>:")->val.verb);
+
+  list_t *args = list_new();
+  for (int i = 1; i < argc; i++) {
+    list_t *arg = list_new();
+
+    char *s = argv[i];
+    while (*s)
+      list_push(arg, CHARS[*s++]);
+
+    list_push(args, value_new_array(arg));
+  }
+
+  table_set(state->env, "args", value_new_array(args));
+
+  if (is_interactive)
+    printf("jk\t\\\\ to exit  \\ for help\n");
+
+  char *s = NULL;
+
+  if (is_interactive)
+    setjmp(interactive_checkpoint);
+
+  if (s) {
+    GC_FREE(s); s = NULL;
+  }
+
+  for (;;) {
+    buffer_t *buffer;
+
+    char line[256];
+
+    buffer = buffer_new();
+
+    if (is_interactive)
+      putc('\t', stdout);
+
+    if (!fgets(line, sizeof(line), stdin))
+      break;
+
+    if (is_interactive) {
+      if (strcmp(line, "\\\\\n") == 0)
+        break;
+      else if (strcmp(line, "\\\n") == 0) {
+        printf("%s", HELP);
+
+        continue;
+      }
+      else if (strcmp(line, "\\0\n") == 0) {
+        printf("%s", SHELP);
+
+        continue;
+      }
+      else if (strcmp(line, "\\+\n") == 0) {
+        printf("%s", VHELP);
+
+        continue;
+      }
+      else if (strcmp(line, "\\a\n") == 0) {
+        printf("%s", V2HELP);
+
+        continue;
+      }
+      else if (strcmp(line, "\\\"\n") == 0) {
+        printf("%s", AHELP);
+
+        continue;
+      }
+      else if (strcmp(line, "\\;\n") == 0) {
+        printf("%s", CHELP);
+
+        continue;
+      }
+      else if (strcmp(line, "\\-:\n") == 0) {
+        printf("%s", IHELP);
+
+        continue;
+      }
+    }
+
+    while (strlen(line) > 2 && strcmp(line+strlen(line)-3, "..\n") == 0) {
+      line[strlen(line) - 3] = 0;
+
+      buffer_append_str(buffer, line);
+
+      if (is_interactive)
+        putc('\t', stdout);
+
+      if (!fgets(line, sizeof(line), stdin))
+        return 0;
+    }
+
+    buffer_append_str(buffer, line);
+
+    s = buffer_read(buffer);
+
+    value_t *v = interpreter_run(state, s);
+
+    GC_FREE(s); s = NULL;
+
+    if (v->tag != NIL) {
+      table_set(state->env, "it", v);
+
+      char *s = value_show(v);
+
+      fputs(s, stdout);
+
+      if (is_interactive)
+        putc('\n', stdout);
+    }
+  }
+}
