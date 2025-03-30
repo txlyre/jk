@@ -100,7 +100,6 @@ void list_push(list_t *l, void *v) {
   size_t i = l->length++;
 
   l->data = realloc_checked(l->data, l->length * sizeof(void *));
-
   l->data[i] = v;
 }
 
@@ -5261,7 +5260,7 @@ value_t *verb_foreign(interpreter_t *state, verb_t *self, value_t *x,
   } break;
 
   case 'p':
-    rv = value_new_number((size_t) * (void **)retv);
+    rv = value_new_number((size_t)*(void **)retv);
     break;
 
   case 'i':
