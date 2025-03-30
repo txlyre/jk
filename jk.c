@@ -6686,6 +6686,9 @@ node_t *parser_parse_atom(parser_t *parser) {
     parser->dp++;
 
     node = parser_parse_expr(parser);
+    if (!node)
+      parser_error(parser, "unmatched");
+
     if (parser->bn)
       node->dp = 2;
     else
