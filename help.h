@@ -97,6 +97,7 @@ const char *VHELP =\
 "}  monadic behead        all elts of x except first, same as 1_" "\n"\
 "}  dyadic  xor           x ^ y" "\n"\
 "}. monadic curtail       all elts of x except last, same as -1_" "\n"\
+"}. dyadic  band          x & y" "\n"\
 "}: monadic suffixes      suffixes of x, same as }.\\." "\n"\
 "}: dyadic  shr           x >> y" "\n"\
 "[  monadic factors       compute prime factors of x" "\n"\
