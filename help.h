@@ -144,6 +144,7 @@ const char *V2HELP =\
 "E. monadic exit          exit with exit code" "\n"\
 "L. monadic lines         shortcut for (4t.10)]:" "\n"\
 "L. dyadic  tackleft      prepend x to y" "\n"\
+"R. monadic setrecdepth   set max recursion depth" "\n"\
 "R. dyadic  tackright     append x to y" "\n"\
 "v. monadic value         get value of var x (udf if not defined)" "\n"\
 "x. monadic show          identity for strings, same as $ repr for other" "\n"\
