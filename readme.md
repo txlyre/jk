@@ -292,6 +292,7 @@ s. monadic selfref1      monadic reference to current function or rhs of bind or
 s. dyadic  selfref2      dyadic reference to current function or rhs of bind or top-most train
 F. monadic read          read file (x=0 to read stdin)
 F. dyadic  write         write file (y=0 to write to stderr)
+t. dyadic  cast          cast y to type x
 t. monadic type          type of x, array=0, verb=1, symbol=2, number=3, char=4, nil=5, udf=6
 r. monadic deal          yield random elt of x
 r. dyadic  roll          roll xdy (note: y is 0-based, so >xr.y for 1-based)
@@ -323,7 +324,7 @@ xf/.       eachright     1-/.1 2 3 yields 0 1 2
 xf\.       eachleft      1-\.1 2 3 yields 0 -1 -2
 f":        rank          #":1 2 3$1 yields 3 3, #":inf 2 3$1 yields 1 1 1,:1 1 1
 xf":       rank2         1 2 3 *:":1 1 2 3 yields (,1),:2 2,:3 3 3
-n`         amend         'gw'0 3`'cross' yields 'grows'
+n`         amend         'gw'0 3`'cross' yields 'grows', 1 0 -1(1+)`!.5 yields 2 3 3 4 6
 f&.        filter        >;0&.-2!.2 yields 1 2, basically shortcut for ]#.f
 f/:        span          =;' '/:'x y z' yields (,'x'),:(,'y'),:(,'z')
 xf/:       stencil       3+//:!10 yields 3 6 9 12 15 18 21 24, shortcut for f"x|:
