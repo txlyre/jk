@@ -231,7 +231,7 @@ const char *SHELP =\
 "+;1 -;* +^:^.             / conjunction" "\n"\
 ":x+y                      / function literal" "\n"\
 ":1                        / function that always yields 1" "\n"\
-"x:123                     / bind name" "\n"\
+"x:123                     / bind name (symbol)" "\n"\
 "sq:*;.                    /" "\n"\
 "fac:*/1+!                 / bind function" "\n"\
 "f:x+y                     /" "\n"\
