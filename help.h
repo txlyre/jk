@@ -126,6 +126,7 @@ const char *VHELP =\
 
 const char *V2HELP =\
 "d. dyadic  delete        delete elt from y by index x" "\n"\
+"D. dyadic  deleteInplace delete elt from y by index x (in-place)" "\n"\
 "p. monadic print         print x" "\n"\
 "P. monadic println       print x and a \\n" "\n"\
 "c. monadic putch         print char x" "\n"\
@@ -199,6 +200,7 @@ const char *SHELP =\
 "/ comment" "\n"\
 "5+5 / also comment" "\n"\
 "5+5/not comment (no whitespace before /)" "\n"\
+"abc foo bar f g x y z     / symbols" "\n"\
 "nil udf                   / special, nil and undefined" "\n"\
 "'a'%2                     / = nan, nan used to denote illegal numeric operation" "\n"\
 "+1 2 3                    / = udf, attempt to transpose flat vector, udf/undefined used to denote illegal operation" "\n"\
